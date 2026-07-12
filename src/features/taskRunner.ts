@@ -11,7 +11,11 @@ import { detectModifying } from './safety.js';
 import type { OutputManager } from '../output/channel.js';
 import { log } from '../util/logger.js';
 
+import type { CommandContext } from '../commands/context.js';
+import { dispatchCommand } from './commandRunner.js';
+
 export interface RunTaskOptions {
+  ctx: CommandContext;
   task: TaskConfig;
   servers: readonly ServerConfig[];
   config: AppConfig;
@@ -177,8 +181,9 @@ async function runTaskOnSingleServer(
   opts: RunTaskOptions,
   timeoutMs: number
 ): Promise<PerServerResult> {
-  const { task, config, registry, output } = opts;
-  try {
+  const { ctx, task, config, registry, output } = opts;
+
+      try {
     const conn = await registry.ensure(server);
     // Silent happy path — no "running…" line. Streaming stdout / stderr
     // and the per-run progress widget are sufficient progress signal.
@@ -191,7 +196,7 @@ async function runTaskOnSingleServer(
       if (detectModifying(cmd) && config.safety.autoBackup.enabled) {
         cmd = wrapBackup(cmd, config.safety.autoBackup);
       }
-      const result = await runRemoteCommand(conn, cmd, {
+      const result = await dispatchCommand(ctx, conn, server, cmd, {
         timeoutMs,
         ...(task.env ? { env: task.env } : {}),
         onStdout: chunk => output.stream(server.name, chunk, 'stdout'),
@@ -247,11 +252,12 @@ async function runTaskOnSingleServer(
       const remoteTmp = `/tmp/_ssh-fleet_${Date.now()}_${baseName}`;
       const data = await fs.readFile(localPath);
       await conn.sftp.writeFile(remoteTmp, data);
+
       try {
         await runRemoteCommand(conn, `chmod 0755 ${shellQuote(remoteTmp)}`, { timeoutMs: 10_000 });
         const argsPart = task.args ? ' ' + task.args : '';
         const cmd = shellQuote(remoteTmp) + argsPart;
-        const result = await runRemoteCommand(conn, cmd, {
+        const result = await dispatchCommand(ctx, conn, server, cmd, {
           timeoutMs,
           ...(task.env ? { env: task.env } : {}),
           onStdout: chunk => output.stream(server.name, chunk, 'stdout'),
@@ -265,8 +271,18 @@ async function runTaskOnSingleServer(
         return { server: server.name, ok: result.exitCode === 0, detail: `exit ${result.exitCode}` };
       } finally {
         // Best-effort cleanup; don't fail the task if rm fails.
-        try {
-          await runRemoteCommand(conn, `rm -f ${shellQuote(remoteTmp)}`, { timeoutMs: 10_000 });
+
+      try {
+          const runnerBackend = vscode.workspace.getConfiguration().get<string>('ssh-fleet.commandRunner') ?? 'background';
+          if (runnerBackend === 'background') {
+            await runRemoteCommand(conn, `rm -f ${shellQuote(remoteTmp)}`, { timeoutMs: 10_000 });
+          } else {
+            // In terminal mode, we return immediately, so don't delete the script right away.
+            // Defer deletion (e.g. timeout) or let it live in /tmp
+            setTimeout(() => {
+              runRemoteCommand(conn, `rm -f ${shellQuote(remoteTmp)}`, { timeoutMs: 10_000 }).catch(e => log.warn('Deferred cleanup failed: ' + e));
+            }, 10_000);
+          }
         } catch (err) {
           log.warn(`Failed to remove ${remoteTmp} on ${server.name}: ${(err as Error).message}`);
         }

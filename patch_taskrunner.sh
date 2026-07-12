@@ -1,0 +1,3 @@
+sed -i.bak "s/export interface RunTaskOptions {/import type { CommandContext } from '..\/commands\/context.js';\nimport { dispatchCommand } from '.\/commandRunner.js';\n\nexport interface RunTaskOptions {\n  ctx: CommandContext;/g" src/features/taskRunner.ts
+sed -i.bak "s/const { task, servers, output, defaultTimeoutMs, config, registry } = opts;/const { ctx, task, servers, output, defaultTimeoutMs, config, registry } = opts;/g" src/features/taskRunner.ts
+sed -i.bak "s/const result = await runRemoteCommand(conn, cmd/const result = await dispatchCommand(ctx, conn, server, cmd/g" src/features/taskRunner.ts

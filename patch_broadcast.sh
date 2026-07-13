@@ -1,3 +1,0 @@
-sed -i.bak "s/export interface BroadcastOptions {/import type { CommandContext } from '..\/commands\/context.js';\nimport { dispatchCommand } from '.\/commandRunner.js';\n\nexport interface BroadcastOptions {\n  ctx: CommandContext;/g" src/features/broadcast.ts
-sed -i.bak "s/const { servers, command, config, registry, output, history, timeoutMs } = opts;/const { ctx, servers, command, config, registry, output, history, timeoutMs } = opts;/g" src/features/broadcast.ts
-sed -i.bak "s/const result = await runRemoteCommand(conn, toRun/const result = await dispatchCommand(ctx, conn, server, toRun/g" src/features/broadcast.ts

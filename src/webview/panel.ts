@@ -13,6 +13,7 @@ import type { CommandContext } from '../commands/context.js';
 import { confirmAndSwitchActiveConfig } from '../commands/helpers.js';
 import type { OutputEvent } from '../output/channel.js';
 import * as YAML from 'yaml';
+import { dispatchCommand } from '../features/commandRunner.js';
 import { runRemoteCommand } from '../ssh/runner.js';
 import type { SshConnection } from '../ssh/connection.js';
 import { classifySftpError, isSftpEnoent } from '../ssh/sftp.js';
@@ -795,7 +796,7 @@ export class SshFleetWebviewPanel {
       try {
         const conn = await this.ctx.registry.ensure(server);
         await this.ctx.cwd.ensureHome(conn);
-        const result = await runRemoteCommand(conn, cmdForServer, {
+        const result = await dispatchCommand(this.ctx, conn, server, cmdForServer, {
           timeoutMs: defaultTimeoutMs(),
           onStdout: chunk => this.ctx.output.stream(server.name, chunk, 'stdout'),
           onStderr: chunk => this.ctx.output.stream(server.name, chunk, 'stderr')

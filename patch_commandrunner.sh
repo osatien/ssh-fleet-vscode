@@ -1,1 +1,0 @@
-sed -i.bak 's/cp\.execSync(`tmux send-keys -t ${sessionName} "${command\.replace(/"\/g, '\\\\"')}" C-m`);/cp.execFileSync("tmux", ["send-keys", "-t", sessionName, command, "C-m"]);/g' src/features/commandRunner.ts

@@ -118,7 +118,9 @@ export class VirtualCwdState implements vscode.Disposable {
     }
     const m = trimmed.match(/^cd(?:\s+(\S.*))?\s*$/);
     if (!m) return null;
-    const arg = (m[1] ?? '').trim();
+    const rawArg = (m[1] ?? '').trim();
+    const arg = unquoteShellString(rawArg);
+
     const targets: { name: string; target: string }[] = [];
     for (const name of serverNames) {
       const cur = this.cwdOf(name);
@@ -285,4 +287,60 @@ export class VirtualCwdState implements vscode.Disposable {
 function shellQuote(s: string): string {
   if (/^[A-Za-z0-9_./@:%+=,-]+$/.test(s)) return s;
   return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * Removes bash-style quotes and escape characters from a string (Unquoting/Quote Removal).
+ * This ensures that when the user types paths like `cd "my logs"/foo` or `cd my\ logs`, 
+ * the internal Node.js state tracks the clean literal path (`my logs/foo`) without quotes.
+ * 
+ * Rules applied (mimicking standard bash behavior):
+ * - Backslash (\): Escapes the immediate next character, removing its special meaning.
+ * - Single quotes ('...'): Preserves the literal value of all characters inside them.
+ * - Double quotes ("..."): Preserves everything except backslash escapes.
+ */
+function unquoteShellString(raw: string): string {
+  let result = '';
+  let inDouble = false;
+  let inSingle = false;
+  let escapeNext = false;
+  
+  for (const c of raw) {
+    // 1. If the previous character was a backslash (\), treat this character literally
+    if (escapeNext) {
+      result += c;
+      escapeNext = false;
+      continue;
+    }
+    // 2. If we are currently inside single quotes ('...')
+    if (inSingle) {
+      if (c === "'") inSingle = false; // Closing single quote
+      else result += c;
+      continue;
+    }
+    // 3. If we are currently inside double quotes ("...")
+    if (inDouble) {
+      if (c === '"') inDouble = false; // Closing double quote
+      else if (c === '\\') escapeNext = true; // Backslashes still work inside double quotes
+      else result += c;
+      continue;
+    }
+    // 4. Outside of any quotes
+    if (c === '\\') {
+      escapeNext = true; // Next character will be literal
+      continue;
+    }
+    if (c === "'") {
+      inSingle = true; // Opening single quote
+      continue;
+    }
+    if (c === '"') {
+      inDouble = true; // Opening double quote
+      continue;
+    }
+    // 5. Standard character
+    result += c;
+  }
+  
+  return result;
 }

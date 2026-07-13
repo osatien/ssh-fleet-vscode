@@ -28,6 +28,7 @@ export async function cmdOpenTerminal(ctx: CommandContext, arg: unknown): Promis
     connection: conn,
     safety: ctx.config.config.safety,
     aliases: ctx.config.config.aliases,
+    env: { ...ctx.config.config.env, ...server.env },
     recordHistory: (name, command) => {
       void ctx.history.record(name, command);
     }
@@ -39,10 +40,12 @@ export async function cmdOpenTerminal(ctx: CommandContext, arg: unknown): Promis
     iconPath: new vscode.ThemeIcon('terminal-linux')
   });
   ctx.terminals.set(server.name, terminal);
+  ctx.ptys.set(server.name, pty);
 
   const closeSub = vscode.window.onDidCloseTerminal(closed => {
     if (closed === terminal) {
       ctx.terminals.delete(server.name);
+      ctx.ptys.delete(server.name);
       // Closing the Terminal just removes the shell channel; the connection
       // stays persistent. SFTP / FSP / mirror / broadcast all remain usable
       // on the same Client. Explicit "Disconnect" on the TreeView (or

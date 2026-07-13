@@ -650,11 +650,15 @@
       "properties": {
         "ssh-fleet.commandRunner": {
           "type": "string",
-          "enum": ["background", "vscode-terminal", "tmux", "zellij"],
+          "enum": [
+            "background",
+            "vscode-terminal",
+            "tmux",
+            "zellij"
+          ],
           "default": "background",
           "description": "Backend to use for running commands/tasks on servers."
         },
-
         "ssh-fleet.workspaceDir": {
           "type": "string",
           "default": "",
@@ -696,6 +700,6 @@
     "@vscode/vsce": "^3.9.1",
     "esbuild": "^0.28.0",
     "typescript": "^5.5.4",
-    "vitest": "^4.1.5"
+    "vitest": "^2.1.9"
   }
 }

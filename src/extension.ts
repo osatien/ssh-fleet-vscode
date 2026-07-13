@@ -335,7 +335,8 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<void> {
     backupHealth,
     workdirState,
     connectionHistory,
-    terminals: new Map()
+    terminals: new Map(),
+    ptys: new Map()
   };
   for (const d of registerCommands(cmdCtx)) {
     ctx.subscriptions.push(d);

@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import type { ServerConfig, AppConfig } from '../config/types.js';
 import { ConnectionRegistry } from '../ssh/connection.js';
-import { runRemoteCommand } from '../ssh/runner.js';
+
 import { wrapBackup } from './backup.js';
 import { confirmDestCheck } from './destCheck.js';
 import { detectModifying } from './safety.js';
@@ -9,7 +9,11 @@ import type { OutputManager } from '../output/channel.js';
 import type { CommandHistory } from './history.js';
 import { log } from '../util/logger.js';
 
+import type { CommandContext } from '../commands/context.js';
+import { dispatchCommand } from './commandRunner.js';
+
 export interface BroadcastOptions {
+  ctx: CommandContext;
   servers: readonly ServerConfig[];
   command: string;
   config: AppConfig;
@@ -26,7 +30,7 @@ export interface BroadcastOptions {
  * - Records to history under a synthetic "@broadcast" key
  */
 export async function broadcastCommand(opts: BroadcastOptions): Promise<void> {
-  const { servers, command, config, registry, output, history, timeoutMs } = opts;
+  const { ctx, servers, command, config, registry, output, history, timeoutMs } = opts;
   if (servers.length === 0 || !command.trim()) {
     return;
   }
@@ -66,7 +70,7 @@ export async function broadcastCommand(opts: BroadcastOptions): Promise<void> {
       const conn = await registry.ensure(server);
       // No "running..." line — silence on the happy path. The streaming
       // stdout / stderr is signal enough that the command is in flight.
-      const result = await runRemoteCommand(conn, toRun, {
+      const result = await dispatchCommand(ctx, conn, server, toRun, {
         timeoutMs,
         onStdout: chunk => output.stream(server.name, chunk, 'stdout'),
         onStderr: chunk => output.stream(server.name, chunk, 'stderr')

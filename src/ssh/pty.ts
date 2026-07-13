@@ -4,7 +4,7 @@ import type { SshConnection } from './connection.js';
 import { detectInteractive, detectModifying } from '../features/safety.js';
 import { wrapBackup } from '../features/backup.js';
 // (No dest-check in interactive shell — see runWithSafety below.)
-import { aliasInitScript } from '../features/aliases.js';
+import { aliasInitScript, envInitScript } from '../features/aliases.js';
 import type { SafetyConfig } from '../config/types.js';
 import { log } from '../util/logger.js';
 
@@ -12,6 +12,7 @@ export interface PtyContext {
   connection: SshConnection;
   safety: SafetyConfig;
   aliases: Record<string, string>;
+  env: Record<string, string>;
   recordHistory(serverName: string, command: string): void;
 }
 
@@ -64,9 +65,15 @@ export class SshPty implements vscode.Pseudoterminal {
 
     try {
       await this.shell.open({ rows, cols });
-      const initScript = aliasInitScript(this.ctx.aliases);
-      if (initScript) {
-        this.shell.write(initScript + '\n');
+      
+      const parts = [];
+      const envScript = envInitScript(this.ctx.env);
+      if (envScript) parts.push(envScript);
+      const aliasScript = aliasInitScript(this.ctx.aliases);
+      if (aliasScript) parts.push(aliasScript);
+      
+      if (parts.length > 0) {
+        this.shell.write(parts.join('; ') + '\n');
       }
     } catch (err) {
       log.error('Shell open failed', err);

@@ -39,7 +39,9 @@ export const serverSchema = z.object({
   user: z.string().min(1),
   auth: authSchema,
   groups: z.array(z.string()).default([]),
-  meta: z.record(z.string(), z.string()).optional()
+  meta: z.record(z.string(), z.string()).optional(),
+  env: z.record(z.string(), z.string()).optional(),
+  showInitialCommand: z.boolean().optional()
 });
 
 /**
@@ -183,7 +185,13 @@ export const settingsSchema = z.object({
    * Default OFF — most operators don't need this and OS-level sleep
    * inhibitors can surprise them. Opt in via config.
    */
-  preventSleep: z.boolean().default(false)
+  preventSleep: z.boolean().default(false),
+  /**
+   * Whether to display the initial command string (the shell echo) in the
+   * aggregated output panel when running commands in interactive backends
+   * (vscode-terminal, tmux). Defaults to true.
+   */
+  showInitialCommand: z.boolean().default(true)
 });
 
 export const appConfigSchema = z.object({
@@ -191,6 +199,7 @@ export const appConfigSchema = z.object({
   servers: z.array(serverSchema).default([]),
   tasks: z.array(taskSchema).default([]),
   aliases: z.record(z.string(), z.string()).default({}),
+  env: z.record(z.string(), z.string()).default({}),
   bookmarks: z.array(z.string()).default([]),
   safety: safetySchema.default({})
 });

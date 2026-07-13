@@ -19,3 +19,20 @@ export function aliasInitScript(aliases: Record<string, string>): string {
   });
   return lines.join('; ');
 }
+
+/**
+ * Build a shell snippet that exports the configured environment variables.
+ * Returns an empty string when there is no environment configuration.
+ */
+export function envInitScript(env: Record<string, string>): string {
+  const entries = Object.entries(env);
+  if (entries.length === 0) {
+    return '';
+  }
+  const lines = entries.map(([name, value]) => {
+    // Basic bash escape: enclose in single quotes and escape internal single quotes
+    const escaped = value.replace(/'/g, `'\\''`);
+    return `export ${name}='${escaped}'`;
+  });
+  return lines.join('; ');
+}

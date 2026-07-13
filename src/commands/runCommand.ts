@@ -82,6 +82,7 @@ export async function cmdRunCommand(ctx: CommandContext, arg: unknown): Promise<
   showConsole(ctx);
   noteShellBuiltinPitfall(ctx, command);
   await broadcastCommand({
+    ctx,
     servers: [server],
     command,
     config: ctx.config.config,
@@ -125,6 +126,7 @@ export async function cmdRunOnGroup(ctx: CommandContext): Promise<void> {
   showConsole(ctx);
   noteShellBuiltinPitfall(ctx, command);
   await broadcastCommand({
+    ctx,
     servers,
     command,
     config: ctx.config.config,
@@ -179,6 +181,7 @@ export async function cmdRunTaskByName(ctx: CommandContext, arg: unknown): Promi
   }
   showConsole(ctx);
   await runTaskOnServers({
+    ctx,
     task,
     servers,
     config: ctx.config.config,
@@ -248,6 +251,7 @@ export async function cmdRunTask(ctx: CommandContext): Promise<void> {
       }
     }
     await runTaskOnServers({
+    ctx,
       task,
       servers,
       config: ctx.config.config,
@@ -313,6 +317,7 @@ export async function cmdRunFromHistory(ctx: CommandContext): Promise<void> {
     showConsole(ctx);
     noteShellBuiltinPitfall(ctx, pick.entry.command);
     await broadcastCommand({
+    ctx,
       servers: [server],
       command: pick.entry.command,
       config: ctx.config.config,
@@ -330,6 +335,7 @@ export async function cmdRunFromHistory(ctx: CommandContext): Promise<void> {
     showConsole(ctx);
     noteShellBuiltinPitfall(ctx, pick.entry.command);
     await broadcastCommand({
+    ctx,
       servers,
       command: pick.entry.command,
       config: ctx.config.config,

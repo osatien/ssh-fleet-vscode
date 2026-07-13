@@ -4,7 +4,7 @@ import { normalizeRawConfig, normalizeTaskFile } from '../../src/config/compat.j
 describe('normalizeRawConfig — empty / invalid', () => {
   it('produces empty canonical shape from null/undefined', () => {
     const r = normalizeRawConfig(null);
-    expect(r).toEqual({ settings: {}, servers: [], tasks: [], aliases: {}, bookmarks: [], safety: {} });
+    expect(r).toEqual({ settings: {}, servers: [], tasks: [], aliases: {}, bookmarks: [], safety: {}, env: {} });
   });
 
   it('produces empty canonical shape from non-object', () => {

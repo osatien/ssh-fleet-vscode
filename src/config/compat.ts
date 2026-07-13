@@ -129,6 +129,12 @@ function normalizeServer(input: unknown): Dict | undefined {
   if (Object.keys(meta).length > 0) {
     result.meta = meta;
   }
+  if (isPlainObject(s.env)) {
+    result.env = normalizeEnv(s.env);
+  }
+  if (typeof s.showInitialCommand === 'boolean') {
+    result.showInitialCommand = s.showInitialCommand;
+  }
   return result;
 }
 
@@ -325,6 +331,19 @@ function normalizeAliases(input: unknown): Record<string, string> {
   return out;
 }
 
+function normalizeEnv(input: unknown): Record<string, string> {
+  if (!isPlainObject(input)) {
+    return {};
+  }
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(input)) {
+    if (typeof v === 'string') {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
 function normalizeBookmarks(raw: Dict): string[] {
   if (Array.isArray(raw.bookmarks)) {
     return raw.bookmarks.filter((s): s is string => typeof s === 'string');
@@ -348,6 +367,7 @@ export function normalizeRawConfig(raw: unknown): Dict {
       servers: [],
       tasks: [],
       aliases: {},
+      env: {},
       bookmarks: [],
       safety: {}
     };
@@ -375,6 +395,7 @@ export function normalizeRawConfig(raw: unknown): Dict {
     servers,
     tasks: normalizeTasks(raw.tasks),
     aliases: normalizeAliases(raw.aliases),
+    env: normalizeEnv(raw.env),
     bookmarks: normalizeBookmarks(raw),
     safety: normalizeSafety(raw.safety)
   };

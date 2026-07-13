@@ -653,8 +653,7 @@
           "enum": [
             "background",
             "vscode-terminal",
-            "tmux",
-            "zellij"
+            "tmux"
           ],
           "default": "background",
           "description": "Backend to use for running commands/tasks on servers."

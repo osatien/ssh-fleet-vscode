@@ -248,23 +248,6 @@ export async function dispatchCommand(
     };
   }
 
-  if (runnerBackend === 'zellij') {
-    // Basic zellij integration stub - would require exact API or CLI action to target a pane by name
-    try {
-      // e.g. zellij action write-chars "..."
-      log.warn('Zellij dispatcher not fully implemented');
-    } catch (e) {
-      log.error(`zellij dispatcher failed for ${server.name}`, e);
-    }
-    return {
-      exitCode: 0,
-      signal: undefined,
-      stdout: `[Dispatched to zellij: ${server.name}]\n`,
-      stderr: '',
-      durationMs: 0,
-      timedOut: false
-    };
-  }
 
   // Fallback
   return runRemoteCommand(conn, command, opts);

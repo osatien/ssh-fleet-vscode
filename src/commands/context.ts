@@ -38,6 +38,9 @@ export interface CommandContext {
   backupHealth: BackupHealthState;
   workdirState: WorkdirStateStore;
   connectionHistory: ConnectionHistoryStore;
-  /** Map of active Terminal instances per server name. */
-  terminals: Map<string, vscode.Terminal>;
+  /** Active Terminal instances per server name. Multiple terminals per
+   *  server are allowed — each Open Terminal click spawns a fresh PTY
+   *  channel so operators can have parallel shells to the same host
+   *  (e.g. one running `tail -f` and another for interactive work). */
+  terminals: Map<string, vscode.Terminal[]>;
 }

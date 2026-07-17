@@ -10,12 +10,6 @@ export async function cmdOpenTerminal(ctx: CommandContext, arg: unknown): Promis
     return;
   }
 
-  const existing = ctx.terminals.get(server.name);
-  if (existing) {
-    existing.show();
-    return;
-  }
-
   if (!(await connectWithRetry(ctx, server))) {
     return;
   }
@@ -33,16 +27,33 @@ export async function cmdOpenTerminal(ctx: CommandContext, arg: unknown): Promis
     }
   });
 
+  // Every click spawns a fresh terminal. Multiple parallel shells to the
+  // same host share the underlying persistent SSH connection (SFTP /
+  // mirror / broadcast keep working), but each PTY is independent so an
+  // operator can run `tail -f` in one and interactive work in another.
+  // Terminal tab names get `#2`, `#3`, … suffixes so they're
+  // distinguishable in VSCode's terminal picker.
+  const existing = ctx.terminals.get(server.name) ?? [];
+  const suffix = existing.length > 0 ? ` #${existing.length + 1}` : '';
   const terminal = vscode.window.createTerminal({
-    name: `SSH: ${server.name}`,
+    name: `SSH: ${server.name}${suffix}`,
     pty,
     iconPath: new vscode.ThemeIcon('terminal-linux')
   });
-  ctx.terminals.set(server.name, terminal);
+  ctx.terminals.set(server.name, [...existing, terminal]);
 
   const closeSub = vscode.window.onDidCloseTerminal(closed => {
     if (closed === terminal) {
-      ctx.terminals.delete(server.name);
+      // Remove just this terminal; keep siblings alive. Drop the map key
+      // when the last terminal for this server closes to avoid an empty-
+      // array orphan that would misreport length on the next Open.
+      const list = ctx.terminals.get(server.name) ?? [];
+      const remaining = list.filter(t => t !== terminal);
+      if (remaining.length > 0) {
+        ctx.terminals.set(server.name, remaining);
+      } else {
+        ctx.terminals.delete(server.name);
+      }
       // Closing the Terminal just removes the shell channel; the connection
       // stays persistent. SFTP / FSP / mirror / broadcast all remain usable
       // on the same Client. Explicit "Disconnect" on the TreeView (or

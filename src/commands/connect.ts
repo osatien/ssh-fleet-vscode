@@ -294,9 +294,15 @@ export async function cmdUpdateCredential(ctx: CommandContext, arg: unknown): Pr
 }
 
 function closeForServer(ctx: CommandContext, name: string): void {
-  const term = ctx.terminals.get(name);
-  if (term) {
-    term.dispose();
+  // Dispose EVERY terminal attached to this server — since 0.5.0 operators
+  // can open multiple parallel shells against the same host. Snapshot the
+  // list before disposing because each dispose triggers onDidCloseTerminal
+  // which mutates the map back.
+  const terms = ctx.terminals.get(name);
+  if (terms) {
+    for (const t of [...terms]) {
+      t.dispose();
+    }
     ctx.terminals.delete(name);
   }
   ctx.registry.disconnect(name);

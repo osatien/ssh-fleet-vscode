@@ -3,6 +3,11 @@
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] — 2026-06-17
+
+### Changed
+- Server row terminal icon now opens a **new terminal on every click** instead of re-showing the existing one. Multiple parallel shells per host share the underlying SSH connection; tab names get `#2`, `#3`, … suffixes. Disconnecting a server disposes all its terminals.
+
 ## [0.4.0] — 2026-06-17
 
 ### Added

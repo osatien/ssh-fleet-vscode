@@ -174,7 +174,12 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<void> {
   ctx.subscriptions.push(serverTreeProvider);
   const serverTreeView = vscode.window.createTreeView<TreeNode>('ssh-fleet.servers', {
     treeDataProvider: serverTreeProvider,
-    manageCheckboxStateManually: true
+    manageCheckboxStateManually: true,
+    // Shift/ctrl multi-select: highlighted rows are passed as the second
+    // argument to context-menu commands (e.g. Add to Group). Checkbox
+    // clicks are NOT expanded to the highlight by VSCode — the provider's
+    // bindCheckbox mirrors the click across highlighted rows itself.
+    canSelectMany: true
   });
   ctx.subscriptions.push(serverTreeView);
   ctx.subscriptions.push(serverTreeProvider.bindCheckbox(serverTreeView));

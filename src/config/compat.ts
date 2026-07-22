@@ -21,7 +21,11 @@ function pickFirst<T>(...values: (T | undefined | null)[]): T | undefined {
   return undefined;
 }
 
-function parseServerShorthand(s: string): {
+/** Parse `user@host:port` shorthand (user and port optional). Exported as
+ *  the single source of truth — group editing (features/groups.ts) and
+ *  Add Server both need the exact same resolution rules as config
+ *  loading, or entries stop matching after a round-trip. */
+export function parseServerShorthand(s: string): {
   user?: string;
   host: string;
   port: number;

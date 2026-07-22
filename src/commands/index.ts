@@ -55,6 +55,14 @@ import {
   cmdSwitchActiveConfig,
   cmdRevealWorkspace
 } from './workspace.js';
+import {
+  cmdAddToGroup,
+  cmdSaveSelectionAsGroup,
+  cmdGroupFromPastedList,
+  cmdSelectGroupMembers,
+  cmdRemoveFromGroup,
+  cmdDeleteGroup
+} from './groups.js';
 
 export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
   const subs: vscode.Disposable[] = [];
@@ -118,6 +126,12 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
   r('ssh-fleet.enableDeselectAfterRun', () => cmdToggleDeselectAfterRun(ctx));
   r('ssh-fleet.disableDeselectAfterRun', () => cmdToggleDeselectAfterRun(ctx));
   r('ssh-fleet.selectTaskFiles', () => cmdSelectTaskFiles(ctx));
+  r('ssh-fleet.addToGroup', (arg, multi) => cmdAddToGroup(ctx, arg, multi));
+  r('ssh-fleet.saveSelectionAsGroup', () => cmdSaveSelectionAsGroup(ctx));
+  r('ssh-fleet.groupFromPastedList', () => cmdGroupFromPastedList(ctx));
+  r('ssh-fleet.selectGroupMembers', arg => cmdSelectGroupMembers(ctx, arg));
+  r('ssh-fleet.removeFromGroup', (arg, multi) => cmdRemoveFromGroup(ctx, arg, multi));
+  r('ssh-fleet.deleteGroup', arg => cmdDeleteGroup(ctx, arg));
   r('ssh-fleet.setupWorkspace', () => cmdSetupWorkspace(ctx));
   r('ssh-fleet.switchWorkspace', () => cmdSwitchWorkspace(ctx));
   r('ssh-fleet.switchActiveConfig', arg => cmdSwitchActiveConfig(ctx, arg));

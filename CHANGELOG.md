@@ -3,6 +3,17 @@
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] — 2026-07-22
+
+### Added
+- Named server groups, managed from the UI: right-click servers → **Add to Group…** / **Remove from Group…**, or save the current checkbox selection as a group. Groups are written to the active config's `groups:` field, so each group is a tree node whose checkbox selects all members.
+- **Create Group from Pasted Server List…** — matches clipboard lines/tokens against configured names and hosts (`user@host:port` shorthand included), previews matches, then writes the group and selects its members.
+- **Select Group…** (palette or group right-click) replaces the selection with a group's members; filter-hidden members are skipped with a warning. **Delete Group…** dissolves a group without touching servers.
+- Shift/Ctrl multi-select in the server tree — a checkbox click applies to every highlighted row, and right-click commands act on the whole highlight.
+
+### Fixed
+- **Add Server** wrote to `.vscode/ssh-fleet.yml`, a file the extension never reads — it now appends to the active config (creating `config/default.yml` if none exists).
+
 ## [0.5.0] — 2026-06-17
 
 ### Changed

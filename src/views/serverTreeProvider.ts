@@ -97,12 +97,47 @@ export class ServerTreeProvider implements vscode.TreeDataProvider<TreeNode>, vs
     this.emitter.fire(undefined);
   }
 
+  /**
+   * Mirror a checkbox click onto the rest of a shift/ctrl multi-row
+   * highlight. VSCode reports only the row whose checkbox was physically
+   * clicked in `onDidChangeCheckboxState` — highlighted rows do NOT get
+   * the click natively. When the clicked row is itself part of the
+   * highlight, the operator's intent is "apply to everything I
+   * highlighted", so we synthesize the same state change for the other
+   * highlighted server rows. Clicking a checkbox on a row *outside* the
+   * highlight leaves the highlight alone (matches list UX elsewhere).
+   */
+  private expandToHighlight(
+    treeView: vscode.TreeView<TreeNode>,
+    items: ReadonlyArray<readonly [TreeNode, vscode.TreeItemCheckboxState]>
+  ): ReadonlyArray<readonly [TreeNode, vscode.TreeItemCheckboxState]> {
+    const clicked = items.find(([i]) => i.kind === 'server');
+    if (!clicked || treeView.selection.length < 2) return items;
+    const clickedName = (clicked[0] as ServerNode).server.name;
+    const highlighted = treeView.selection.filter(
+      (n): n is ServerNode => n.kind === 'server'
+    );
+    if (!highlighted.some(n => n.server.name === clickedName)) return items;
+    const seen = new Set(
+      items.filter(([i]) => i.kind === 'server')
+        .map(([i]) => (i as ServerNode).server.name)
+    );
+    const extra: (readonly [TreeNode, vscode.TreeItemCheckboxState])[] = [];
+    for (const n of highlighted) {
+      if (!seen.has(n.server.name)) {
+        seen.add(n.server.name);
+        extra.push([n, clicked[1]] as const);
+      }
+    }
+    return [...items, ...extra];
+  }
+
   /** Wire onDidChangeCheckboxState from a TreeView into the selection state. */
   bindCheckbox(treeView: vscode.TreeView<TreeNode>): vscode.Disposable {
     return treeView.onDidChangeCheckboxState(ev => {
       const cap = this.config.settings.maxServersPerAction;
       let blocked = false;
-      for (const [item, newState] of ev.items) {
+      for (const [item, newState] of this.expandToHighlight(treeView, ev.items)) {
         if (item.kind === 'server') {
           const checked = newState === vscode.TreeItemCheckboxState.Checked;
           // Refuse when ticking would push the selection past the cap.

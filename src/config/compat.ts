@@ -204,6 +204,9 @@ function normalizeTask(input: unknown): Dict | undefined {
   if (typeof t.args === 'string') {
     out.args = t.args;
   }
+  if (typeof t.interpreter === 'string') {
+    out.interpreter = t.interpreter;
+  }
   if (isPlainObject(t.env)) {
     out.env = t.env;
   }

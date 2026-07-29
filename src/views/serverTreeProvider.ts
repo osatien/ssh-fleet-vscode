@@ -14,6 +14,7 @@ import {
   type TreeNode
 } from './serverTreeItem.js';
 import { globMatch } from '../features/safety.js';
+import { sortGroupNames } from '../features/groups.js';
 
 
 export class ServerTreeProvider implements vscode.TreeDataProvider<TreeNode>, vscode.Disposable {
@@ -228,8 +229,7 @@ export class ServerTreeProvider implements vscode.TreeDataProvider<TreeNode>, vs
       // servers are explicitly grouped, the ungrouped subset still
       // renders flat at root (no synthetic wrapper).
       if (grouped.length === 0 && ungrouped.length > 0) {
-        const node = new GroupNode(ALL_SERVERS_GROUP, ungrouped.length);
-        node.checkboxState = checkboxStateForList(ungrouped, this.selection);
+        const node = this.makeGroupNode(ALL_SERVERS_GROUP, ungrouped);
         out.push(node);
         return out;
       }
@@ -237,9 +237,7 @@ export class ServerTreeProvider implements vscode.TreeDataProvider<TreeNode>, vs
       for (const s of ungrouped) out.push(this.makeServerNode(s));
       const groups = this.groupServers(grouped);
       for (const [g, list] of groups.entries()) {
-        const node = new GroupNode(g, list.length);
-        node.checkboxState = checkboxStateForList(list, this.selection);
-        out.push(node);
+        out.push(this.makeGroupNode(g, list));
       }
       return out;
     }
@@ -355,7 +353,21 @@ export class ServerTreeProvider implements vscode.TreeDataProvider<TreeNode>, vs
         map.set(g, list);
       }
     }
-    return new Map([...map.entries()].sort(([a], [b]) => a.localeCompare(b)));
+    // Operator-defined order (settings.groupOrder) first, rest alphabetical.
+    const ordered = sortGroupNames([...map.keys()], this.config.settings.groupOrder);
+    return new Map(ordered.map(g => [g, map.get(g)!]));
+  }
+
+  private makeGroupNode(group: string, members: readonly ServerConfig[]): GroupNode {
+    let sel = 0;
+    let conn = 0;
+    for (const s of members) {
+      if (this.selection.isServerSelected(s.name)) sel++;
+      if (this.registry.get(s.name)?.state === 'connected') conn++;
+    }
+    const node = new GroupNode(group, members.length, sel, conn);
+    node.checkboxState = checkboxStateForList(members, this.selection);
+    return node;
   }
 
   private makeServerNode(server: ServerConfig): ServerNode {

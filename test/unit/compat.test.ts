@@ -205,6 +205,13 @@ describe('normalizeRawConfig — tasks (auto-type-detection)', () => {
     const r = normalizeRawConfig({ tasks: [{ name: 't', src: '/a', dest: '/b', mode: 755 }] });
     expect((r.tasks as Array<Record<string, unknown>>)[0].mode).toBe('755');
   });
+
+  it('passes interpreter through on script tasks', () => {
+    const r = normalizeRawConfig({ tasks: [{ name: 't', src: '/a.py', interpreter: 'python3' }] });
+    const t = (r.tasks as Array<Record<string, unknown>>)[0];
+    expect(t.type).toBe('script');
+    expect(t.interpreter).toBe('python3');
+  });
 });
 
 describe('normalizeRawConfig — safety (snake_case → camelCase)', () => {

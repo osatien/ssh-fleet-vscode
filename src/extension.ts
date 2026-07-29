@@ -184,11 +184,39 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<void> {
   ctx.subscriptions.push(serverTreeView);
   ctx.subscriptions.push(serverTreeProvider.bindCheckbox(serverTreeView));
 
+  // At-a-glance counts next to the "Servers" view title, compact:
+  // ✓selected/total · ⚡connected. No tooltip API exists for a view
+  // description, so the symbols have to carry the meaning on their own
+  // (✓ mirrors the row checkboxes, ⚡ = live connections); the group
+  // rows repeat the same glyphs with a long-form hover tooltip.
+  const updateServersDescription = (): void => {
+    const total = config.config.servers.length;
+    serverTreeView.description = total === 0
+      ? ''
+      : `✓${selection.servers.length}/${total} · ⚡${registry.connectedCount()}`;
+  };
+  updateServersDescription();
+  ctx.subscriptions.push(selection.onDidChange(updateServersDescription));
+  ctx.subscriptions.push(registry.onChange(updateServersDescription));
+  ctx.subscriptions.push(config.onDidChange(updateServersDescription));
+
   const configsProvider = new ConfigsTreeProvider(workspace, config);
   ctx.subscriptions.push(configsProvider);
-  ctx.subscriptions.push(
-    vscode.window.createTreeView('ssh-fleet.configs', { treeDataProvider: configsProvider })
-  );
+  const configsTreeView = vscode.window.createTreeView('ssh-fleet.configs', {
+    treeDataProvider: configsProvider
+  });
+  ctx.subscriptions.push(configsTreeView);
+
+  // Active config name next to the "Configs" title — the view defaults
+  // to collapsed (package.json `visibility`), so the title row has to
+  // carry the one fact that matters without expanding it.
+  const updateConfigsDescription = async (): Promise<void> => {
+    const active = await workspace.resolveActiveConfig();
+    configsTreeView.description = active ? path.basename(active) : '';
+  };
+  void updateConfigsDescription();
+  ctx.subscriptions.push(config.onDidChange(() => { void updateConfigsDescription(); }));
+  ctx.subscriptions.push(workspace.onDidChange(() => { void updateConfigsDescription(); }));
 
   const taskTreeProvider = new TaskTreeProvider(
     config.config, config.onDidChange, selection, workspace, prefs, config

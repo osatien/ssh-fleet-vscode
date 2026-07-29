@@ -2,7 +2,7 @@
   "name": "ssh-fleet-vscode",
   "displayName": "SSH Fleet",
   "description": "Manage SSH servers from your editor: run commands on selected servers, browse remote files, edit via SFTP.",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "preview": true,
   "private": true,
   "license": "MIT",
@@ -55,7 +55,8 @@
           "name": "Configs",
           "icon": "resources/icons/activity-bar.svg",
           "contextualTitle": "SSH Fleet",
-          "initialSize": 1
+          "initialSize": 1,
+          "visibility": "collapsed"
         },
         {
           "id": "ssh-fleet.servers",
@@ -321,6 +322,18 @@
         "category": "SSH Fleet"
       },
       {
+        "command": "ssh-fleet.groupMoveUp",
+        "title": "Move Group Up",
+        "category": "SSH Fleet",
+        "icon": "$(arrow-up)"
+      },
+      {
+        "command": "ssh-fleet.groupMoveDown",
+        "title": "Move Group Down",
+        "category": "SSH Fleet",
+        "icon": "$(arrow-down)"
+      },
+      {
         "command": "ssh-fleet.runTaskByName",
         "title": "Run Task",
         "category": "SSH Fleet",
@@ -467,6 +480,14 @@
         {
           "command": "ssh-fleet.deleteGroup",
           "when": "false"
+        },
+        {
+          "command": "ssh-fleet.groupMoveUp",
+          "when": "false"
+        },
+        {
+          "command": "ssh-fleet.groupMoveDown",
+          "when": "false"
         }
       ],
       "view/title": [
@@ -606,6 +627,16 @@
           "command": "ssh-fleet.selectGroupMembers",
           "when": "view == ssh-fleet.servers && viewItem == group",
           "group": "1_group@0"
+        },
+        {
+          "command": "ssh-fleet.groupMoveUp",
+          "when": "view == ssh-fleet.servers && viewItem == group",
+          "group": "2_order@1"
+        },
+        {
+          "command": "ssh-fleet.groupMoveDown",
+          "when": "view == ssh-fleet.servers && viewItem == group",
+          "group": "2_order@2"
         },
         {
           "command": "ssh-fleet.deleteGroup",

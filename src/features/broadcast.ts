@@ -88,7 +88,11 @@ export async function broadcastCommand(opts: BroadcastOptions): Promise<void> {
 
   const ok = results.filter(r => r.ok).length;
   const failed = results.length - ok;
-  output.header(`■ Done: ${ok}/${results.length} succeeded${failed ? `, ${failed} failed` : ''}`);
+  const failedNames = results.filter(r => !r.ok).map(r => r.server);
+  output.header(
+    `■ Done: ${ok}/${results.length} succeeded` +
+    (failed ? `, ${failed} failed (${failedNames.join(', ')})` : '')
+  );
 
   if (failed > 0) {
     void vscode.window.showWarningMessage(

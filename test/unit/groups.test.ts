@@ -5,7 +5,8 @@ import * as path from 'node:path';
 import {
   addServersToGroup,
   removeServersFromGroup,
-  matchPastedList
+  matchPastedList,
+  sortGroupNames
 } from '../../src/features/groups.js';
 import type { ServerConfig } from '../../src/config/types.js';
 
@@ -80,6 +81,26 @@ describe('matchPastedList', () => {
   it('returns matches in config order regardless of paste order', () => {
     const r = matchPastedList('db-01\nweb-01', servers);
     expect(r.matched.map(s => s.name)).toEqual(['web-01', 'db-01']);
+  });
+});
+
+describe('sortGroupNames', () => {
+  it('falls back to alphabetical with no explicit order', () => {
+    expect(sortGroupNames(['zeta', 'alpha', 'mid'], [])).toEqual(['alpha', 'mid', 'zeta']);
+  });
+
+  it('puts ordered names first, rest alphabetical after', () => {
+    expect(sortGroupNames(['a', 'b', 'c', 'd'], ['c', 'a'])).toEqual(['c', 'a', 'b', 'd']);
+  });
+
+  it('ignores stale names in the order list', () => {
+    expect(sortGroupNames(['a', 'b'], ['gone', 'b'])).toEqual(['b', 'a']);
+  });
+
+  it('does not mutate its input', () => {
+    const names = ['b', 'a'];
+    sortGroupNames(names, []);
+    expect(names).toEqual(['b', 'a']);
   });
 });
 

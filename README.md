@@ -179,6 +179,13 @@ tasks:
     args: "--keep 7"
     timeout: 60
 
+  # Any interpreter works — python/node/etc. With `interpreter:` the file
+  # needs no shebang or exec bit; without it, a shebang line is required.
+  - name: health-check
+    src: ./scripts/health.py
+    interpreter: python3
+    args: "--verbose"
+
   # Confirm before running destructive operations
   - name: restart-nginx
     command: sudo systemctl restart nginx
@@ -302,6 +309,11 @@ settings:
                                  # than this in editor; 0 = no warning
   maxFileDownloadSize: 500       # MB; hard refuse click / `:dl` over
                                  # this; 0 = unlimited (raise at your own risk)
+  remoteTempDir: /tmp            # remote staging dir for `script` task
+                                 # bodies and "Download as archive…" tars.
+                                 # Point at a writable (and executable)
+                                 # dir when /tmp is noexec/restricted.
+                                 # Absolute path, no `~`; auto-created.
   archiveFormat: auto            # 'auto' | 'zip' | 'tar.gz' — controls the
                                  # right-click "Download as archive…" output.
                                  # 'auto' tries zip first, falls back to

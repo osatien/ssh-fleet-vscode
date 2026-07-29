@@ -822,14 +822,11 @@ export class SshFleetWebviewPanel {
     const ok = results.filter(r => r.ok).length;
     const failed = results.length - ok;
     const cancelNote = run.cancelled ? ' · cancelled' : '';
-    // Surface the failed server names directly in the summary so the
-    // operator doesn't have to scroll through per-server output to figure
-    // out which ones blew up. Cap the inline list to 3 to keep the line
-    // short; "+N more" if there are more.
+    // Every failed name goes inline in the summary — no truncation, no
+    // "+N more", no separate recap line. The webview output wraps
+    // (pre-wrap/break-all), so a long list just folds onto more lines.
     const failedNames = results.filter(r => !r.ok).map(r => r.name);
-    const failedTag = failed
-      ? `, ${failed} failed (${failedNames.slice(0, 3).join(', ')}${failedNames.length > 3 ? ` +${failedNames.length - 3} more` : ''})`
-      : '';
+    const failedTag = failed ? `, ${failed} failed (${failedNames.join(', ')})` : '';
     this.ctx.output.header(`■ Done: ${ok}/${results.length} succeeded${failedTag}${cancelNote}`);
     this.postToWeb({
       type: 'runDone',
@@ -1622,7 +1619,8 @@ export class SshFleetWebviewPanel {
     const ext = useZip ? 'zip' : 'tar.gz';
     const baseName = remoteDir === '/' ? 'root' : path.basename(remoteDir);
     const stagingName = `_ssh-fleet_${Date.now()}_${baseName}.${ext}`;
-    const remoteTar = `/tmp/${stagingName}`;
+    const tmpDir = this.ctx.config.config.settings.remoteTempDir.replace(/\/+$/, '') || '/';
+    const remoteTar = `${tmpDir}/${stagingName}`;
     try {
       await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Notification, title: `Archiving ${server}:${remoteDir} → ${baseName}.${ext}…` },
@@ -1631,9 +1629,11 @@ export class SshFleetWebviewPanel {
           const base = remoteDir === '/' ? '/' : remoteDir.split('/').filter(Boolean).pop() ?? '.';
           // For zip we cd into parent so paths inside the archive are relative;
           // tar has -C flag for the same effect. Both produce relative paths.
+          // mkdir -p first: a custom settings.remoteTempDir may not exist
+          // on this server yet (harmless no-op for /tmp).
           const cmd = useZip
-            ? `cd ${shellQuoteForRemote(parent)} && zip -qr ${shellQuoteForRemote(remoteTar)} ${shellQuoteForRemote(base)}`
-            : `tar -czf ${shellQuoteForRemote(remoteTar)} -C ${shellQuoteForRemote(parent)} ${shellQuoteForRemote(base)}`;
+            ? `mkdir -p ${shellQuoteForRemote(tmpDir)} && cd ${shellQuoteForRemote(parent)} && zip -qr ${shellQuoteForRemote(remoteTar)} ${shellQuoteForRemote(base)}`
+            : `mkdir -p ${shellQuoteForRemote(tmpDir)} && tar -czf ${shellQuoteForRemote(remoteTar)} -C ${shellQuoteForRemote(parent)} ${shellQuoteForRemote(base)}`;
           // Background poll: every 3s, stat the staging archive and post
           // its current size into the progress UI. Lets the operator see
           // "8.2 MB" growing while a big tar runs, vs. a frozen-looking

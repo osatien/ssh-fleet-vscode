@@ -56,6 +56,14 @@ export const taskSchema = z.object({
   dest: z.string().optional(),
   mode: z.string().optional(),
   args: z.string().optional(),
+  /**
+   * Script tasks only: run the uploaded file through this interpreter
+   * (e.g. `python3`, `bash`, `node`) instead of exec'ing it directly.
+   * Without it, the file must be self-executing (shebang + exec bit).
+   * With it, no shebang or chmod is needed — the interpreter binary just
+   * has to be on the remote PATH.
+   */
+  interpreter: z.string().optional(),
   timeout: z.number().nonnegative().default(60),
   env: z.record(z.string(), z.string()).optional(),
   confirmBeforeRun: z.boolean().default(false)
@@ -129,6 +137,13 @@ export const settingsSchema = z.object({
    */
   maxServersPerAction: z.number().int().nonnegative().default(20),
   /**
+   * Display order for server groups in the TreeView. Groups listed here
+   * render first, in this order; unlisted groups follow alphabetically.
+   * Maintained by the "Move Group Up / Down" context-menu commands —
+   * hand-editing works too. Stale names (deleted groups) are harmless.
+   */
+  groupOrder: z.array(z.string()).default([]),
+  /**
    * Soft warning threshold (MB) for opening a remote file in the editor.
    * Above this, click / `:se` / open-on-selected pops a modal asking
    * "open anyway?". Aligned with VSCode's own ~50 MB editor hard limit
@@ -144,6 +159,15 @@ export const settingsSchema = z.object({
    * the editor / fill local disk. Set 0 to disable. Default 500.
    */
   maxFileDownloadSize: z.number().nonnegative().default(500),
+  /**
+   * Remote staging directory for transient files the extension writes on
+   * target servers: `script` task bodies before execution, and the
+   * tar/zip staged by "Download as archive…". Some fleets mount /tmp
+   * noexec or deny writes there — point this at a writable (and, for
+   * scripts, executable) directory instead. Absolute path; `~` is NOT
+   * expanded (SFTP treats paths literally). Created on demand if missing.
+   */
+  remoteTempDir: z.string().min(1).default('/tmp'),
   /**
    * Archive format used by "Download as archive…" (right-click a remote
    * directory). 'auto' = try zip first, fall back to tar.gz if `zip` is

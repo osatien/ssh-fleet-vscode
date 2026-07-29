@@ -1,7 +1,13 @@
 import * as vscode from 'vscode';
 import type { CommandContext } from './context.js';
 import type { ServerConfig } from '../config/types.js';
-import { addServersToGroup, removeServersFromGroup, matchPastedList } from '../features/groups.js';
+import {
+  addServersToGroup,
+  removeServersFromGroup,
+  matchPastedList,
+  sortGroupNames,
+  writeGroupOrder
+} from '../features/groups.js';
 import { extractServerName } from './serverPicker.js';
 import { enforceServerCap } from './helpers.js';
 import { ALL_SERVERS_GROUP } from '../views/serverTreeItem.js';
@@ -263,9 +269,9 @@ export async function cmdGroupFromPastedList(ctx: CommandContext): Promise<void>
   if (!group) return;
   const names = picked.map(p => p.server.name);
   await addToGroupAndReload(ctx, names, group);
-
-  // Selecting the fresh group is almost always the next step — do it now.
-  selectServersRespectingFilter(ctx, picked.map(p => p.server), `select group '${group}'`);
+  // Deliberately NO auto-select of the new members: the group's cascade
+  // checkbox is one click away, and auto-selecting dragged in cap errors
+  // and filter warnings that read like the group creation itself failed.
   if (unmatched.length > 0) {
     void vscode.window.showWarningMessage(
       `SSH Fleet: ${unmatched.length} pasted line(s) matched no configured server: ` +
@@ -337,6 +343,34 @@ export async function cmdRemoveFromGroup(ctx: CommandContext, arg: unknown, mult
   const n = await removeServersFromGroup(path, names, group);
   await ctx.config.reload();
   void vscode.window.showInformationMessage(`SSH Fleet: removed ${n} server(s) from '${group}'.`);
+}
+
+/**
+ * Move a group one slot up/down in the display order. The full current
+ * order (operator order + alphabetical tail, exactly as rendered) is
+ * materialised into `settings.groupOrder` on first move, so subsequent
+ * moves permute a complete explicit list rather than a partial one.
+ */
+async function moveGroupByDelta(ctx: CommandContext, arg: unknown, delta: -1 | 1): Promise<void> {
+  const group = (arg as { group?: string } | undefined)?.group;
+  if (!group || group === ALL_SERVERS_GROUP) return;
+  const order = sortGroupNames(existingGroups(ctx), ctx.config.config.settings.groupOrder);
+  const i = order.indexOf(group);
+  const j = i + delta;
+  if (i < 0 || j < 0 || j >= order.length) return; // already at the edge
+  [order[i], order[j]] = [order[j], order[i]];
+  const path = await activeConfigPath(ctx);
+  if (!path) return;
+  await writeGroupOrder(path, order);
+  await ctx.config.reload();
+}
+
+export async function cmdGroupMoveUp(ctx: CommandContext, arg: unknown): Promise<void> {
+  await moveGroupByDelta(ctx, arg, -1);
+}
+
+export async function cmdGroupMoveDown(ctx: CommandContext, arg: unknown): Promise<void> {
+  await moveGroupByDelta(ctx, arg, 1);
 }
 
 /** Right-click on a group node → dissolve the group (servers stay). */

@@ -128,6 +128,40 @@ export async function removeServersFromGroup(
   });
 }
 
+/**
+ * Order group names for display: names present in `order` come first
+ * (in that order), the rest follow alphabetically. Stale entries in
+ * `order` (groups that no longer exist) are ignored.
+ */
+export function sortGroupNames(
+  names: readonly string[],
+  order: readonly string[]
+): string[] {
+  const rank = new Map(order.map((g, i) => [g, i]));
+  return [...names].sort((a, b) => {
+    const ra = rank.get(a);
+    const rb = rank.get(b);
+    if (ra !== undefined && rb !== undefined) return ra - rb;
+    if (ra !== undefined) return -1;
+    if (rb !== undefined) return 1;
+    return a.localeCompare(b);
+  });
+}
+
+/** Persist the full display order into `settings.groupOrder` of the
+ *  active config. Always writes the complete current order so the file
+ *  stays a faithful, hand-editable record. */
+export async function writeGroupOrder(
+  configPath: string,
+  order: readonly string[]
+): Promise<void> {
+  const text = await fs.readFile(configPath, 'utf-8');
+  const doc = YAML.parseDocument(text);
+  doc.setIn(['settings', 'groupOrder'], doc.createNode([...order]));
+  await fs.writeFile(configPath, doc.toString({ lineWidth: 0 }), 'utf-8');
+  log.info(`Groups: wrote groupOrder [${order.join(', ')}] to ${configPath}`);
+}
+
 export interface PasteMatchResult {
   /** Matched servers in config order, deduped. */
   matched: ServerConfig[];

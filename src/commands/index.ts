@@ -61,7 +61,9 @@ import {
   cmdGroupFromPastedList,
   cmdSelectGroupMembers,
   cmdRemoveFromGroup,
-  cmdDeleteGroup
+  cmdDeleteGroup,
+  cmdGroupMoveUp,
+  cmdGroupMoveDown
 } from './groups.js';
 
 export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
@@ -132,6 +134,8 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
   r('ssh-fleet.selectGroupMembers', arg => cmdSelectGroupMembers(ctx, arg));
   r('ssh-fleet.removeFromGroup', (arg, multi) => cmdRemoveFromGroup(ctx, arg, multi));
   r('ssh-fleet.deleteGroup', arg => cmdDeleteGroup(ctx, arg));
+  r('ssh-fleet.groupMoveUp', arg => cmdGroupMoveUp(ctx, arg));
+  r('ssh-fleet.groupMoveDown', arg => cmdGroupMoveDown(ctx, arg));
   r('ssh-fleet.setupWorkspace', () => cmdSetupWorkspace(ctx));
   r('ssh-fleet.switchWorkspace', () => cmdSwitchWorkspace(ctx));
   r('ssh-fleet.switchActiveConfig', arg => cmdSwitchActiveConfig(ctx, arg));

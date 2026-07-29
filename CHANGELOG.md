@@ -3,6 +3,22 @@
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.0] — 2026-07-29
+
+### Added
+- Live counts: `✓selected/total · ⚡connected` next to the Servers view title and in the status bar; group rows show their own `✓n ⚡n` with a long-form hover tooltip.
+- Adjustable group order — right-click a group → **Move Group Up / Down**. Persisted as `settings.groupOrder`; unlisted groups follow alphabetically.
+- `settings.remoteTempDir` (default `/tmp`) — remote staging directory for script tasks and "Download as archive…", for fleets where `/tmp` is noexec or restricted. Created on demand.
+- Script tasks accept `interpreter:` (e.g. `python3`) — the uploaded file is run through the interpreter, so no shebang or exec bit is needed.
+
+### Changed
+- Configs view defaults to collapsed, with the active config name shown next to its title.
+- Failed-server lists in run/task/broadcast "Done" summaries are no longer truncated with "+N more" — every name is shown inline.
+- Creating a group from a pasted list no longer auto-selects the members (the group checkbox is one click away).
+
+### Fixed
+- Group nodes now keep their expand/collapse state across membership changes and window reloads (stable tree-item identity).
+
 ## [0.6.0] — 2026-07-22
 
 ### Added

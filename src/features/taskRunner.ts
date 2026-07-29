@@ -94,7 +94,7 @@ interface PerServerResult {
  * Run a single task across many servers in parallel. Dispatches by task.type:
  * - command: shell command via remote-exec channel (with optional auto-backup wrap)
  * - upload:  SFTP write + optional chmod
- * - script:  SFTP write to /tmp + chmod 0755 + exec + cleanup
+ * - script:  SFTP write to settings.remoteTempDir (default /tmp) + chmod 0755 + exec + cleanup
  */
 export async function runTaskOnServers(opts: RunTaskOptions): Promise<void> {
   const { task, servers, output, defaultTimeoutMs, config, registry } = opts;
@@ -151,14 +151,16 @@ export async function runTaskOnServers(opts: RunTaskOptions): Promise<void> {
   const ok = results.filter(r => r.ok).length;
   const failed = results.length - ok;
   const failedNames = results.filter(r => !r.ok).map(r => r.server);
-  const failedTag = failed
-    ? `, ${failed} failed (${failedNames.slice(0, 3).join(', ')}${failedNames.length > 3 ? ` +${failedNames.length - 3} more` : ''})`
-    : '';
+  // Full failed list inline — same no-truncation policy as the panel and
+  // broadcast Done headers. The toast stays count-only (a long name list
+  // is unreadable in a notification; the complete list is one glance
+  // away in the output).
+  const failedTag = failed ? `, ${failed} failed (${failedNames.join(', ')})` : '';
   output.header(`■ ${summary} — done: ${ok}/${results.length} succeeded${failedTag}`);
 
   if (failed > 0) {
     void vscode.window.showWarningMessage(
-      `SSH Fleet: task '${task.name}' — ${failed}/${results.length} server(s) failed: ${failedNames.slice(0, 3).join(', ')}${failedNames.length > 3 ? ' +more' : ''}`
+      `SSH Fleet: task '${task.name}' — ${failed}/${results.length} server(s) failed — see SSH Fleet output`
     );
   }
   // Success path: silent — output panel header already announces '■ Task done: N/N succeeded'.
@@ -244,13 +246,23 @@ async function runTaskOnSingleServer(
     if (task.type === 'script') {
       const localPath = resolveLocalPath(task.src!, opts.workspaceRoot);
       const baseName = path.basename(localPath);
-      const remoteTmp = `/tmp/_ssh-fleet_${Date.now()}_${baseName}`;
+      const tmpDir = opts.config.settings.remoteTempDir.replace(/\/+$/, '') || '/';
+      const remoteTmp = `${tmpDir}/_ssh-fleet_${Date.now()}_${baseName}`;
       const data = await fs.readFile(localPath);
+      // Custom staging dirs (settings.remoteTempDir) may not exist yet —
+      // create on demand so the first script run doesn't fail on ENOENT.
+      await conn.sftp.mkdirP(tmpDir);
       await conn.sftp.writeFile(remoteTmp, data);
       try {
-        await runRemoteCommand(conn, `chmod 0755 ${shellQuote(remoteTmp)}`, { timeoutMs: 10_000 });
+        // With an explicit interpreter (`interpreter: python3` etc.) the
+        // file is passed as an argument — no shebang or exec bit needed,
+        // so chmod is skipped. The interpreter string is spliced raw to
+        // allow flags like `python3 -u`; only the path is quoted.
+        if (!task.interpreter) {
+          await runRemoteCommand(conn, `chmod 0755 ${shellQuote(remoteTmp)}`, { timeoutMs: 10_000 });
+        }
         const argsPart = task.args ? ' ' + task.args : '';
-        const cmd = shellQuote(remoteTmp) + argsPart;
+        const cmd = (task.interpreter ? `${task.interpreter} ` : '') + shellQuote(remoteTmp) + argsPart;
         const result = await runRemoteCommand(conn, cmd, {
           timeoutMs,
           ...(task.env ? { env: task.env } : {}),

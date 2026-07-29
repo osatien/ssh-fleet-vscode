@@ -113,11 +113,32 @@ export const ALL_SERVERS_GROUP = '__all__';
 
 export class GroupNode extends vscode.TreeItem {
   readonly kind = 'group' as const;
-  constructor(readonly group: string, readonly count: number) {
+  constructor(
+    readonly group: string,
+    readonly count: number,
+    selectedCount = 0,
+    connectedCount = 0
+  ) {
     const displayName = group === ALL_SERVERS_GROUP ? 'All servers' : group;
     super(`${displayName} (${count})`, vscode.TreeItemCollapsibleState.Expanded);
+    // Stable identity so VSCode can remember this node's expand/collapse
+    // state across refreshes AND window reloads. Without it, identity
+    // falls back to the label — which embeds the member count, so any
+    // membership change made the node "new" and reset it to Expanded.
+    // Group names are unique at root level, so the id can't collide
+    // (servers deliberately get NO id — the same server renders under
+    // several groups and ids must be unique per tree).
+    this.id = `group:${group}`;
     this.contextValue = group === ALL_SERVERS_GROUP ? 'group-all' : 'group';
     this.iconPath = new vscode.ThemeIcon(group === ALL_SERVERS_GROUP ? 'server' : 'folder');
+    // Live counts as dimmed description text, compact (✓3 ⚡2) — zero
+    // parts are omitted so untouched groups stay visually quiet. The
+    // tooltip spells the numbers out for anyone unsure of the glyphs.
+    const bits: string[] = [];
+    if (selectedCount > 0) bits.push(`✓${selectedCount}`);
+    if (connectedCount > 0) bits.push(`⚡${connectedCount}`);
+    this.description = bits.join(' ');
+    this.tooltip = `${displayName}: ${count} server(s) · ${selectedCount} selected · ${connectedCount} connected`;
   }
 }
 

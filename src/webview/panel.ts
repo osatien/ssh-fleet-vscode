@@ -17,6 +17,7 @@ import { runRemoteCommand } from '../ssh/runner.js';
 import type { SshConnection } from '../ssh/connection.js';
 import { classifySftpError, isSftpEnoent } from '../ssh/sftp.js';
 import { detectInteractive, detectShellBuiltinPitfall, detectStdinBlocking } from '../features/safety.js';
+import { gateAutoConnect } from '../features/autoConnect.js';
 import { wrapBackup, buildSftpBackupCommand } from '../features/backup.js';
 import { confirmDestCheck } from '../features/destCheck.js';
 import { detectModifying, globMatch } from '../features/safety.js';
@@ -572,6 +573,14 @@ export class SshFleetWebviewPanel {
           await this.handleDelete(msg.server, msg.path, msg.isDir);
           return;
         }
+        case 'pathBackup': {
+          await this.handleBackup(msg.server, msg.path);
+          return;
+        }
+        case 'pathBackupMany': {
+          await this.handleBackupMany(msg.path);
+          return;
+        }
         case 'pathDownloadMany': {
           await this.handleDownloadFileMany(msg.path);
           return;
@@ -751,9 +760,23 @@ export class SshFleetWebviewPanel {
 
     // 4. Per-server cwd-prepend, then broadcast.
     const perServer = this.ctx.cwd.prependFor(selected, toRun);
-    const servers = selected
+    const candidates = selected
       .map(n => this.ctx.config.config.servers.find(s => s.name === n))
       .filter((s): s is NonNullable<typeof s> => !!s);
+
+    // Auto-connect gate: a persisted checkbox tick must not silently get
+    // a command executed on a disconnected machine (settings.autoConnectOnRun).
+    const servers = await gateAutoConnect(
+      candidates, this.ctx.registry, this.ctx.config.config.settings.autoConnectOnRun
+    );
+    if (!servers) {
+      this.postLine('(cancelled — auto-connect declined)', 'warn');
+      return;
+    }
+    if (servers.length === 0) {
+      this.postLine('(no connected servers among selection — connect first, or set autoConnectOnRun)', 'warn');
+      return;
+    }
 
     this.postToWeb({
       type: 'runStarted',
@@ -1889,6 +1912,83 @@ export class SshFleetWebviewPanel {
         `SSH Fleet: delete completed on ${okCount}/${selected.length} server(s) — see Console for failures.`
       );
     }
+  }
+
+  /**
+   * Pick the backup destination for a sibling-copy backup:
+   * `<path>.bakYYYYMMDD`, or `<path>.bakYYYYMMDD_HHMMSS` when today's
+   * name is already taken — a second backup the same day must not
+   * overwrite the first (that copy may be the only pre-change state).
+   * Local date, matching what the operator's clock says.
+   */
+  private async backupDestFor(conn: SshConnection, remotePath: string): Promise<string> {
+    const now = new Date();
+    const pad = (n: number): string => String(n).padStart(2, '0');
+    const ymd = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}`;
+    const dest = `${remotePath}.bak${ymd}`;
+    try {
+      await conn.sftp.stat(dest);
+    } catch {
+      return dest; // stat failed → name free (the common case)
+    }
+    return `${dest}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  }
+
+  /** "Backup" ctx-menu item: cp -p the file next to itself with a
+   *  .bakYYYYMMDD suffix. Non-destructive, so no confirmation modal. */
+  private async handleBackup(server: string, remotePath: string): Promise<void> {
+    const conn = this.ctx.registry.get(server);
+    if (!conn) {
+      this.postLine(`✗ ${server}: not connected`, 'error');
+      return;
+    }
+    const dest = await this.backupDestFor(conn, remotePath);
+    const cmd = `cp -p ${shellQuoteForRemote(remotePath)} ${shellQuoteForRemote(dest)}`;
+    const r = await runRemoteCommand(conn, cmd, { timeoutMs: 120_000 });
+    if (r.exitCode === 0) {
+      this.ctx.output.line(server, `✓ backed up ${remotePath} -> ${dest}`);
+    } else {
+      this.ctx.output.line(server, `✗ backup failed (exit ${r.exitCode}): ${r.stderr.trim() || r.stdout.trim()}`);
+    }
+  }
+
+  /** Backup the same path on every ticked server. Destination is chosen
+   *  per server — a host that already has today's .bak gets _HHMMSS. */
+  private async handleBackupMany(remotePath: string): Promise<void> {
+    const selected = this.ctx.selection.servers;
+    if (selected.length === 0) {
+      this.postLine('(no servers selected)', 'warn');
+      return;
+    }
+    if (!this.enforceCap(selected.length, 'Backup on many')) return;
+    const results = await Promise.allSettled(
+      selected.map(async server => {
+        const conn = this.ctx.registry.get(server);
+        if (!conn) throw new Error('not connected');
+        const dest = await this.backupDestFor(conn, remotePath);
+        const r = await runRemoteCommand(
+          conn,
+          `cp -p ${shellQuoteForRemote(remotePath)} ${shellQuoteForRemote(dest)}`,
+          { timeoutMs: 120_000 }
+        );
+        if (r.exitCode !== 0) {
+          throw new Error(`exit ${r.exitCode}: ${r.stderr.trim() || r.stdout.trim()}`);
+        }
+        return dest;
+      })
+    );
+    let okCount = 0;
+    for (let i = 0; i < results.length; i++) {
+      const r = results[i];
+      const server = selected[i];
+      if (r.status === 'fulfilled') {
+        okCount++;
+        this.ctx.output.line(server, `✓ backed up ${remotePath} -> ${r.value}`);
+      } else {
+        this.ctx.output.line(server, `✗ backup failed: ${(r.reason as Error).message}`);
+      }
+    }
+    this.ctx.output.header(`■ Backup ${remotePath} — ${okCount}/${selected.length} succeeded`);
   }
 
   private async handleDelete(server: string, remotePath: string, isDir: boolean): Promise<void> {

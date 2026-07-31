@@ -136,6 +136,10 @@ function dispatchExtMessage(msg) {
       removeAllChildren(outputElem);
       currentBlock = null;
       outputLog.length = 0;
+      // The DOM is empty now — the rendered-line counter must say so
+      // too, or the next trim pass sees thousands of phantom lines and
+      // immediately re-clears whatever renders next (blank console).
+      domLineCount = 0;
       // Drop any queued-but-unrendered messages too — they belong to the
       // run we're clearing. Section cache is a WeakMap keyed by block
       // elements; removed blocks GC their entries automatically.
@@ -420,6 +424,10 @@ function bindUI() {
     removeAllChildren(outputElem);
     currentBlock = null;
     outputLog.length = 0;
+    // Same reset discipline as the 'outputClear' message path: zero the
+    // rendered-line counter and drop queued-but-unrendered messages.
+    domLineCount = 0;
+    renderQueue.length = 0;
   };
   document.getElementById('btnCancelRun').onclick = () => {
     vscode.postMessage({ type: 'cancelRun' });
@@ -1075,6 +1083,9 @@ function getOrCreateServerSection(block, serverName) {
   section = document.createElement('div');
   section.className = 'server-section';
   section.dataset.server = serverName;
+  // Visual separation between consecutive server sections is pure CSS
+  // (`.server-section + .server-section::before` rule) — no extra DOM,
+  // nothing to leak into copied text.
 
   // Selection order = insertion order of state.cwdByServer keys (panel
   // builds it by iterating ctx.selection.servers, preserving config
@@ -1113,17 +1124,36 @@ function trimAndScroll() {
   // granularity is intentional — losing the oldest commands keeps the
   // session-recent context intact, matching the operator's "scrollback
   // for what I just ran" mental model.
+  //
+  // CRITICAL: never remove the block `currentBlock` still points at.
+  // renderMessageInDomCore keeps appending into that node — removing it
+  // detaches it from the document while the reference stays live, so
+  // every later line renders invisibly into the detached subtree.
+  // domLineCount keeps counting those phantom lines but block-removal
+  // can never reclaim them, so once the phantom total passes the cap
+  // EVERY trim clears the whole console → the "output area permanently
+  // blank until the panel is reopened" bug. For the single-giant-block
+  // case (tail -f) we trim the oldest LINES inside the live block
+  // instead, which was the cap's actual goal all along.
   while (domLineCount > MAX_DOM_LINES && outputElem.firstChild) {
-    const block = outputElem.firstChild;
-    domLineCount -= block.querySelectorAll('.line').length;
-    outputElem.removeChild(block);
+    const first = outputElem.firstChild;
+    if (first === currentBlock) {
+      const lines = first.querySelectorAll('.line');
+      const excess = Math.min(domLineCount - MAX_DOM_LINES, lines.length);
+      for (let i = 0; i < excess; i++) lines[i].remove();
+      domLineCount -= excess;
+      break; // nothing older than the live block remains
+    }
+    domLineCount -= countRenderedLines(first);
+    outputElem.removeChild(first);
   }
   // Belt-and-braces: keep the legacy block-count cap too, in case a
   // session has many tiny blocks (lots of one-line commands).
   while (outputElem.childElementCount > 5000) {
-    const block = outputElem.firstChild;
-    domLineCount -= block.querySelectorAll('.line').length;
-    outputElem.removeChild(block);
+    const first = outputElem.firstChild;
+    if (first === currentBlock) break;
+    domLineCount -= countRenderedLines(first);
+    outputElem.removeChild(first);
   }
   // Sole authority: sticky autoFollow. We deliberately do NOT also force
   // a scroll-to-bottom based on a "was within Npx of bottom" proximity
@@ -1136,6 +1166,17 @@ function trimAndScroll() {
   if (autoFollow) {
     forceScrollToBottom();
   }
+}
+
+/** Rendered `.line` count of a top-level child. The node may BE a line
+ *  itself (headers/info emitted while no cmd block is open render bare
+ *  at top level) — `querySelectorAll` matches descendants only, so
+ *  counting those as 0 on removal leaked phantom entries in
+ *  domLineCount forever (same blank-console failure mode as the
+ *  detached-currentBlock bug, just slower). */
+function countRenderedLines(node) {
+  if (node.classList && node.classList.contains('line')) return 1;
+  return node.querySelectorAll('.line').length;
 }
 
 function createCmdBlock(msg) {
@@ -1753,6 +1794,10 @@ function onOutputContextMenu(ev) {
         action: () => vscode.postMessage({ type: 'pathDownload', server: pathServer, path: pathTarget })
       });
       items.push({
+        label: `Backup (copy + ${bakSuffixToday()})`,
+        action: () => vscode.postMessage({ type: 'pathBackup', server: pathServer, path: pathTarget })
+      });
+      items.push({
         label: 'Delete file…',
         danger: true,
         action: () => {
@@ -1772,6 +1817,10 @@ function onOutputContextMenu(ev) {
         items.push({
           label: 'Download from all selected…',
           action: () => vscode.postMessage({ type: 'pathDownloadMany', path: pathTarget })
+        });
+        items.push({
+          label: `Backup on all selected (copy + ${bakSuffixToday()})`,
+          action: () => vscode.postMessage({ type: 'pathBackupMany', path: pathTarget })
         });
         items.push({
           label: 'Delete on all selected…',
@@ -2474,6 +2523,15 @@ function dirOf(p) {
   if (!p.startsWith('/')) return '/';
   const i = p.lastIndexOf('/');
   return i <= 0 ? '/' : p.slice(0, i);
+}
+
+/** Today's backup suffix for menu labels, e.g. ".bak20260729". LOCAL
+ *  date (not toISOString/UTC) so the label matches the name the
+ *  extension host actually creates — see panel.ts backupDestFor. */
+function bakSuffixToday() {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `.bak${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`;
 }
 
 function basenameOf(p) {

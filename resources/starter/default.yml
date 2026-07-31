@@ -15,6 +15,33 @@ settings:
   lsCommand: "ls -ltr"     # default for breadcrumb / bookmark / dir-click
                            # navigation. Override per-run via the cwd-bar
                            # ls ▾ dropdown checkboxes.
+  cachePassword: true      # config-wide default for password-auth servers:
+                           # false = never store passwords in the OS keychain,
+                           # prompt on every connect (OTP / RSA-token
+                           # environments). Per-server auth.cachePassword
+                           # overrides this.
+  maxServersPerAction: 20  # hard cap on how many servers one action (run,
+                           # task, group select) may target — fat-finger
+                           # protection for big fleets. 0 = unlimited.
+                           # Raise this if your groups are larger than 20.
+  autoConnectOnRun: confirm  # what happens when a run targets selected
+                           # servers that aren't connected yet:
+                           #   confirm = modal lists them first (default)
+                           #   always  = connect without asking
+                           #   never   = skip disconnected servers
+  remoteTempDir: /tmp      # remote staging dir for `script` task bodies and
+                           # "Download as archive…" tars. Point at a writable
+                           # (and executable, for scripts) dir when /tmp is
+                           # noexec/restricted, e.g. /home/deploy/.fleet-tmp.
+                           # Absolute path, no `~`; auto-created if missing.
+  # groupOrder: [prod, canary]   # display order of server groups in the
+                           # sidebar; unlisted groups follow alphabetically.
+                           # Easiest maintained via right-click a group →
+                           # "Move Group Up / Down" — hand-editing works too.
+  maxFileOpenSize: 50      # MB; clicking a remote file larger than this asks
+                           # before opening in the editor. 0 = never ask.
+  maxFileDownloadSize: 500 # MB; hard refusal for click-to-open / :dl
+                           # downloads above this. 0 = unlimited.
   archiveFormat: auto      # 'auto' | 'zip' | 'tar.gz' — used by right-click
                            # "Download as archive…" on a remote folder.
                            # 'auto' picks zip when the remote has it
@@ -161,10 +188,21 @@ tasks:
   #   dest: /etc/myapp/app.conf
   #   mode: "0644"
 
-  # 3. Script (upload + chmod 0755 + run + cleanup). "src" is the local
-  #    script, "args" optional. Auto-detected as type: script by having
-  #    src but no dest.
+  # 3. Script (upload + run + cleanup). "src" is the local script, "args"
+  #    optional. Auto-detected as type: script by having src but no dest.
+  #    Two execution styles:
+  #    a) Self-executing — file starts with a shebang (#!/bin/bash,
+  #       #!/usr/bin/env python3, …); uploaded + chmod 0755 + run directly.
   # - name: collect-stats
   #   src: ./payloads/collect-stats.sh
   #   args: "--format json"
   #   timeout: 60
+  #
+  #    b) Explicit interpreter — recommended for fleets: no shebang or
+  #       exec bit needed (works on noexec /tmp), and the interpreter
+  #       version is pinned in config, not in the file.
+  # - name: health-check
+  #   src: ./payloads/health-check.py
+  #   interpreter: python3            # or "/usr/bin/python3", "python3 -u",
+  #   args: "--max-disk 90"           # "node", "bash", …
+  #   timeout: 30

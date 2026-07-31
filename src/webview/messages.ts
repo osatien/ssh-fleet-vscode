@@ -161,6 +161,11 @@ export type WebToExtMessage =
   /** Read a remote text file via SFTP and place its contents on the
    *  operator's clipboard. Powers the "Copy file content" ctx-menu item. */
   | { type: 'pathCopyContent'; server: string; path: string }
+  /** Sibling-copy backup: `cp -p <path> <path>.bakYYYYMMDD` on that
+   *  server. A same-day repeat appends _HHMMSS instead of clobbering. */
+  | { type: 'pathBackup'; server: string; path: string }
+  /** Same sibling-copy backup on every currently-selected server. */
+  | { type: 'pathBackupMany'; path: string }
   /** Open the same path on every ticked server (multi-server view). */
   | { type: 'pathOpenOnSelected'; path: string }
   /** Run `cd <path> && <lsCommand>` on every ticked server. The webview

@@ -305,10 +305,19 @@ settings:
                                  # (per-server `auth.cachePassword` overrides)
   maxServersPerAction: 20        # hard cap on servers per single action;
                                  # 0 = unlimited (you accept the blast radius)
+  groupOrder: [prod, canary]     # sidebar display order for server groups;
+                                 # unlisted groups follow alphabetically.
+                                 # Maintained by right-click group →
+                                 # "Move Group Up / Down".
   maxFileOpenSize: 50            # MB; warn before opening files larger
                                  # than this in editor; 0 = no warning
   maxFileDownloadSize: 500       # MB; hard refuse click / `:dl` over
                                  # this; 0 = unlimited (raise at your own risk)
+  autoConnectOnRun: confirm      # what to do when a run targets selected
+                                 # servers that aren't connected: 'confirm'
+                                 # pops a modal listing them first (default),
+                                 # 'always' connects without asking,
+                                 # 'never' skips disconnected servers.
   remoteTempDir: /tmp            # remote staging dir for `script` task
                                  # bodies and "Download as archive…" tars.
                                  # Point at a writable (and executable)

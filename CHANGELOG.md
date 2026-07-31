@@ -3,6 +3,17 @@
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.0] — 2026-07-31
+
+### Added
+- `settings.autoConnectOnRun` — a run that targets selected-but-disconnected servers now asks first (`confirm`, the new default), listing the servers it would auto-connect. `always` connects without asking; `never` skips disconnected servers.
+- **Backup** context-menu item on remote file paths: copies the file in place with a `.bakYYYYMMDD` suffix (a same-day repeat gets `_HHMMSS` instead of overwriting). Single-server and all-selected variants.
+- Dashed divider between each server's output section in multi-server runs.
+- The starter config now documents every available setting and task field (guarded by a test), including `interpreter:` script-task examples.
+
+### Fixed
+- Console could go permanently blank after a very large single-command output (~10k+ lines) until the panel was reopened — the DOM trimmer could detach the block still receiving output, and the Clear button leaked the rendered-line counter.
+
 ## [0.7.0] — 2026-07-29
 
 ### Added

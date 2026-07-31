@@ -579,6 +579,22 @@ header h1 {
   margin: 4px 0;
   font-weight: 600;
 }
+/* Divider BETWEEN consecutive server sections in a multi-server run —
+   a plain rule, no label (the `[name]` line prefixes already carry
+   attribution). Adjacent-sibling selector means no line above the first
+   section (the ▶ run header separates there) and nothing when only one
+   server responded. descriptionForeground is used because it's a colour
+   guaranteed visible in practice (timestamps/prefixes render with it);
+   theme *border* variables are routinely near-transparent, and a var()
+   fallback only fires when the variable is undefined, not invisible. */
+.output .server-section + .server-section::before {
+  content: '';
+  display: block;
+  height: 0;
+  border-top: 1px dashed var(--vscode-descriptionForeground);
+  opacity: 0.5;
+  margin: 6px 0 4px;
+}
 .output .err { color: var(--vscode-errorForeground); }
 .output .warn { color: var(--vscode-editorWarning-foreground); }
 .output .info { color: var(--vscode-charts-blue, var(--vscode-textLink-foreground)); }

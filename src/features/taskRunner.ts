@@ -10,6 +10,7 @@ import { confirmDestCheck, confirmDestOverwrite } from './destCheck.js';
 import { detectModifying } from './safety.js';
 import type { OutputManager } from '../output/channel.js';
 import { log } from '../util/logger.js';
+import { gateAutoConnect } from './autoConnect.js';
 
 export interface RunTaskOptions {
   task: TaskConfig;
@@ -97,13 +98,23 @@ interface PerServerResult {
  * - script:  SFTP write to settings.remoteTempDir (default /tmp) + chmod 0755 + exec + cleanup
  */
 export async function runTaskOnServers(opts: RunTaskOptions): Promise<void> {
-  const { task, servers, output, defaultTimeoutMs, config, registry } = opts;
-  if (servers.length === 0) {
+  const { task, output, defaultTimeoutMs, config, registry } = opts;
+  if (opts.servers.length === 0) {
     return;
   }
 
   const taskTimeoutMs = task.timeout > 0 ? task.timeout * 1000 : defaultTimeoutMs;
   const summary = describeTask(task);
+
+  const servers = await gateAutoConnect(opts.servers, registry, config.settings.autoConnectOnRun);
+  if (!servers) {
+    output.header(`■ ${summary} — cancelled (auto-connect declined)`);
+    return;
+  }
+  if (servers.length === 0) {
+    output.header(`■ ${summary} — skipped: no connected servers among selection`);
+    return;
+  }
 
   // Pre-flight dest-check (once, scanning all target servers in parallel)
   // — fires for shell commands AND for `upload` tasks (where the dest is

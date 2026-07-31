@@ -160,6 +160,15 @@ export const settingsSchema = z.object({
    */
   maxFileDownloadSize: z.number().nonnegative().default(500),
   /**
+   * What to do when a run (ad-hoc, palette, task) targets selected
+   * servers that aren't connected yet. 'confirm' (default) pops a modal
+   * listing them before auto-connecting — the checkbox selection
+   * persists across sessions, so a stale tick shouldn't silently get a
+   * command executed on a forgotten machine. 'always' restores the old
+   * silent auto-connect; 'never' skips disconnected servers entirely.
+   */
+  autoConnectOnRun: z.enum(['confirm', 'always', 'never']).default('confirm'),
+  /**
    * Remote staging directory for transient files the extension writes on
    * target servers: `script` task bodies before execution, and the
    * tar/zip staged by "Download as archive…". Some fleets mount /tmp

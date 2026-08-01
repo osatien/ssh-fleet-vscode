@@ -694,74 +694,139 @@ header h1 {
 .ctx-menu {
   position: fixed;
   z-index: 1000;
-  background: var(--vscode-menu-background, var(--vscode-editor-background));
-  border: 1px solid var(--vscode-panel-border);
+  /* Elevated surface, not the editor background: `menu.background` is
+     undefined in many themes and used to fall through to the very colour
+     the console already paints, leaving the menu with no visible edge against it.
+     editorWidget-background is the token themes reserve for popovers. */
+  background: var(--vscode-menu-background, var(--vscode-editorWidget-background, var(--vscode-editor-background)));
+  border: 1px solid var(--vscode-menu-border, var(--vscode-widget-border, var(--vscode-panel-border)));
   border-radius: 4px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+  /* Grey ring + deep shadow: the ring reads on both light and dark
+     themes even when the theme's border token is nearly transparent. */
+  box-shadow: 0 0 0 1px rgba(128, 128, 128, 0.35), 0 8px 24px rgba(0, 0, 0, 0.45);
   padding: 4px 0;
   min-width: 180px;
+  /* Bounded width so a very long path in the header can't drag the menu
+     across the screen; the header wraps within it. */
+  max-width: 460px;
   font-size: 12px;
+  /* A long menu must stay reachable in a short window: cap it to the
+     viewport and scroll rather than letting rows fall off the bottom
+     edge. Safe to clip here because submenus render on document.body,
+     outside this scroll container. */
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
 }
 .ctx-menu .ctx-item {
   display: block;
   width: 100%;
   text-align: left;
+  overflow-wrap: anywhere;
   background: none;
+  /* Transparent accent rail reserved on every row so hovering doesn't
+     shift the text by 3px. */
   border: none;
-  padding: 5px 14px;
+  border-left: 3px solid transparent;
+  padding: 5px 14px 5px 11px;
   cursor: pointer;
   color: var(--vscode-foreground);
 }
 .ctx-menu .ctx-item:hover,
 .ctx-menu .ctx-item:focus {
-  /* `menu-selection*` is VSCode's own context-menu hover token —
-     stronger contrast than `list-hoverBackground` and theme-aware
-     across light/dark/high-contrast. */
+  /* Several popular themes set `menu.selectionBackground` to a very dim
+     navy that's nearly invisible against the menu's own background, so
+     the tinted background alone can't carry "this is the row you're
+     on". The accent rail + brightened text do the work; the background
+     stays theme-native as a secondary cue. */
   background: var(--vscode-menu-selectionBackground, var(--vscode-list-activeSelectionBackground));
-  color: var(--vscode-menu-selectionForeground, var(--vscode-list-activeSelectionForeground));
+  border-left-color: var(--vscode-focusBorder, var(--vscode-textLink-foreground));
+  color: var(--vscode-menu-selectionForeground, var(--vscode-list-activeSelectionForeground, var(--vscode-foreground)));
   outline: none;
 }
-/* Full-window drop target shown while a file drag hovers the panel.
-   pointer-events: none — the overlay is purely visual; drag/drop events
-   keep flowing to the window handlers underneath (an overlay that eats
-   events would also fire spurious dragleave flicker). */
-.drop-overlay {
+/* ── Submenu ("Advanced ›") ───────────────────────────────────────
+   The panel is appended to document.body and positioned `fixed` from
+   the trigger row's rect (see appendCtxItem), so it is never clipped by
+   the menu's own scrolling and can flip left / ride up at the screen
+   edges. Styling matches .ctx-menu so the two read as one surface. */
+.ctx-submenu {
   position: fixed;
-  inset: 8px;
-  z-index: 200;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  padding: 24px;
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--vscode-textLink-foreground);
-  background: color-mix(in srgb, var(--vscode-editor-background) 82%, var(--vscode-textLink-foreground));
-  border: 2px dashed var(--vscode-textLink-foreground);
-  border-radius: 8px;
-  pointer-events: none;
+  z-index: 1001;
+  min-width: 220px;
+  max-width: 460px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  padding: 4px 0;
+  font-size: 12px;
+  background: var(--vscode-menu-background, var(--vscode-editorWidget-background, var(--vscode-editor-background)));
+  border: 1px solid var(--vscode-menu-border, var(--vscode-widget-border, var(--vscode-panel-border)));
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px rgba(128, 128, 128, 0.35), 0 8px 24px rgba(0, 0, 0, 0.45);
 }
-.drop-overlay.hidden { display: none; }
+/* Submenu rows reuse the parent menu's item styling. */
+.ctx-submenu .ctx-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+  background: none;
+  border: none;
+  border-left: 3px solid transparent;
+  padding: 5px 14px 5px 11px;
+  cursor: pointer;
+  color: var(--vscode-foreground);
+}
+.ctx-submenu .ctx-item:hover,
+.ctx-submenu .ctx-item:focus {
+  background: var(--vscode-menu-selectionBackground, var(--vscode-list-activeSelectionBackground));
+  border-left-color: var(--vscode-focusBorder, var(--vscode-textLink-foreground));
+  color: var(--vscode-menu-selectionForeground, var(--vscode-list-activeSelectionForeground, var(--vscode-foreground)));
+  outline: none;
+}
+.ctx-submenu .ctx-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--vscode-panel-border);
+}
+/* Same dimmed uppercase treatment as the parent menu's section headers —
+   without this rule they rendered as ordinary-looking text rows. */
+.ctx-submenu .ctx-group {
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--vscode-descriptionForeground);
+  padding: 6px 14px 2px;
+  font-weight: 600;
+}
+.ctx-menu .ctx-submenu-trigger::after {
+  content: '›';
+  float: right;
+  opacity: 0.7;
+  /* Nudge the chevron off the right padding edge so it doesn't collide
+     with a long label's last character. */
+  margin-left: 12px;
+}
 
-/* Danger zone — destructive items are fenced at the menu bottom with a
-   red group header, bold red text and a permanent red-tinted background,
-   so they cannot be mistaken for a neighbouring safe item even at a
-   glance. Fixed rgba red for the tint: theme background variables can't
-   take alpha, and this red reads correctly on light and dark themes. */
+/* Danger zone — destructive items are fenced at the very bottom of the
+   menu under a red ⚠ header. The header carries the standing signal;
+   the items themselves stay neutral until hovered. */
 .ctx-menu .ctx-group.danger-zone {
   color: var(--vscode-errorForeground, #f14c4c);
   font-weight: 700;
   opacity: 1;
 }
+/* At rest the delete items look like any other item — the ⚠ group
+   header and their position at the very bottom already fence them off,
+   and a permanent red block is visual noise on a menu opened dozens of
+   times a day. All the alarm is spent on hover instead (below), which
+   is the moment that actually precedes a click. */
 .ctx-menu .ctx-item.danger {
-  color: var(--vscode-errorForeground, #f14c4c);
-  font-weight: 600;
-  background: rgba(220, 38, 38, 0.10);
+  color: var(--vscode-foreground);
 }
 .ctx-menu .ctx-item.danger:hover,
 .ctx-menu .ctx-item.danger:focus {
   background: var(--vscode-errorForeground, #f14c4c);
+  /* Rail blends into the red fill — the whole row is already the signal. */
+  border-left-color: var(--vscode-errorForeground, #f14c4c);
   color: #ffffff;
 }
 /* Hovering any danger item puts the WHOLE menu in alert state: red
@@ -805,6 +870,15 @@ header h1 {
      uppercase would mislead the operator about the actual remote path. */
   padding: 4px 14px 2px;
   font-family: var(--vscode-editor-font-family, monospace);
+  /* A 200-character filename must not stretch the whole menu to the
+     window edge: wrap inside the menu's own max-width instead. Wrapping
+     (rather than an ellipsis) keeps the full path readable — this header
+     is the operator's confirmation of WHICH file the actions below act
+     on, so truncating the middle of it would defeat its purpose. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 6.5em;
+  overflow-y: auto;
 }
 /* Section header within a context menu — declares the scope of the
    items below ("On {server}", "On all selected (N)", "Navigate"). Smaller

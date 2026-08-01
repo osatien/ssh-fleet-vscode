@@ -34,58 +34,65 @@ describe('wrapBackup — passthrough cases', () => {
   });
 });
 
+/** Fixed stamp so assertions can pin exact names — the builders take it
+ *  as a parameter precisely so one operation stamps every server alike. */
+const TS = '20260801T000000Z';
+
 describe('mirror-path layout', () => {
   it('absolute file mirrors under backupDir with timestamp suffix', () => {
-    const r = wrapBackup('rm /tmp/foo', ENABLED);
+    const r = wrapBackup('rm /tmp/foo', ENABLED, TS);
     expect(r).toContain('mkdir -p /opt/backup/tmp');
-    expect(r).toContain('cp -a /tmp/foo /opt/backup/tmp/foo.$(date');
+    expect(r).toContain('cp -a /tmp/foo /opt/backup/tmp/foo.20260801T000000Z');
   });
 
   it('root-level file mirrors directly under backupDir', () => {
-    const r = wrapBackup('rm /foo', ENABLED);
+    const r = wrapBackup('rm /foo', ENABLED, TS);
     expect(r).toContain('mkdir -p /opt/backup ');
-    expect(r).toContain('cp -a /foo /opt/backup/foo.$(date');
+    expect(r).toContain('cp -a /foo /opt/backup/foo.20260801T000000Z');
   });
 
   it('directory target (trailing slash) mirrors as a directory copy', () => {
-    const r = wrapBackup('rm -rf /opt/app/logs/', ENABLED);
+    const r = wrapBackup('rm -rf /opt/app/logs/', ENABLED, TS);
     expect(r).toContain('mkdir -p /opt/backup/opt/app');
-    expect(r).toContain('cp -a /opt/app/logs/ /opt/backup/opt/app/logs.$(date');
+    expect(r).toContain('cp -a /opt/app/logs/ /opt/backup/opt/app/logs.20260801T000000Z');
   });
 
   it('relative target resolves against remote $(pwd) at run time', () => {
-    const r = wrapBackup('cd /opt/app && rm foo.txt', ENABLED);
+    const r = wrapBackup('cd /opt/app && rm foo.txt', ENABLED, TS);
     expect(r).toMatch(/^cd \/opt\/app\s*&&\s*if /);
     expect(r).toContain('mkdir -p /opt/backup"$(pwd)"');
-    expect(r).toContain('cp -a foo.txt /opt/backup"$(pwd)"/foo.txt.$(date');
+    expect(r).toContain('cp -a foo.txt /opt/backup"$(pwd)"/foo.txt.20260801T000000Z');
   });
 
   it('relative target in a subdir mirrors the subdir too', () => {
-    const r = wrapBackup('rm sub/foo.txt', ENABLED);
+    const r = wrapBackup('rm sub/foo.txt', ENABLED, TS);
     expect(r).toContain('mkdir -p /opt/backup"$(pwd)"/sub');
-    expect(r).toContain('cp -a sub/foo.txt /opt/backup"$(pwd)"/sub/foo.txt.$(date');
+    expect(r).toContain('cp -a sub/foo.txt /opt/backup"$(pwd)"/sub/foo.txt.20260801T000000Z');
   });
 
   it('each of several targets gets its own mirror mkdir', () => {
-    const r = wrapBackup('rm /etc/a.conf /var/b.conf', ENABLED);
+    const r = wrapBackup('rm /etc/a.conf /var/b.conf', ENABLED, TS);
     expect(r).toContain('mkdir -p /opt/backup/etc');
     expect(r).toContain('mkdir -p /opt/backup/var');
-    expect(r).toContain('cp -a /etc/a.conf /opt/backup/etc/a.conf.$(date');
-    expect(r).toContain('cp -a /var/b.conf /opt/backup/var/b.conf.$(date');
+    expect(r).toContain('cp -a /etc/a.conf /opt/backup/etc/a.conf.20260801T000000Z');
+    expect(r).toContain('cp -a /var/b.conf /opt/backup/var/b.conf.20260801T000000Z');
   });
 
   it('sftp upload backup mirrors and quotes paths with spaces', () => {
     const r = buildSftpBackupCommand('/opt/my app/f.yml', {
       enabled: true, backupDir: '/opt/backup', commands: ['upload']
-    });
+    }, TS);
     expect(r).toContain(`mkdir -p '/opt/backup/opt/my app'`);
-    expect(r).toContain(`cp -a '/opt/my app/f.yml' '/opt/backup/opt/my app/f.yml'.$(date`);
+    // Whole destination inside one pair of quotes — possible now that the
+    // stamp is a local literal rather than a `$(date)` that had to sit
+    // outside the quoting to be expanded by the remote shell.
+    expect(r).toContain(`cp -a '/opt/my app/f.yml' '/opt/backup/opt/my app/f.yml.20260801T000000Z'`);
   });
 
   it('redirect overwrite mirrors the redirect target', () => {
-    const r = wrapBackup('echo hi > /opt/app/out.log', ENABLED);
+    const r = wrapBackup('echo hi > /opt/app/out.log', ENABLED, TS);
     expect(r).toContain('mkdir -p /opt/backup/opt/app');
-    expect(r).toContain('cp -a /opt/app/out.log /opt/backup/opt/app/out.log.$(date');
+    expect(r).toContain('cp -a /opt/app/out.log /opt/backup/opt/app/out.log.20260801T000000Z');
   });
 });
 
@@ -109,7 +116,7 @@ describe('wrapBackup — rm', () => {
   it('skips wildcard targets with a warning', () => {
     const result = wrapBackup('rm /tmp/*.log', ENABLED);
     expect(result).toContain('[WARN]');
-    expect(result).toContain('wildcard');
+    expect(result).toMatch(/wildcard|unresolvable/);
     expect(result).toContain('rm /tmp/*.log');
   });
 
@@ -185,5 +192,77 @@ describe('wrapBackup — selective commands', () => {
     expect(wrapBackup('mv a b', cfg)).toBe('mv a b'); // mv not in commands
     const wrapped = wrapBackup('rm a', cfg);
     expect(wrapped).toContain('cp -a a');
+  });
+});
+
+describe('shell-quoting aware target extraction', () => {
+  it('keeps a quoted path with spaces in one piece', () => {
+    const r = wrapBackup(`rm -f '/opt/my app/test copy.sh'`, ENABLED, TS);
+    // One backup of the real path — not two of split fragments.
+    expect((r.match(/cp -a/g) ?? []).length).toBe(1);
+    expect(r).toContain(`cp -a '/opt/my app/test copy.sh' '/opt/backup/opt/my app/test copy.sh.${TS}'`);
+  });
+
+  it('handles double quotes and backslash-escaped spaces', () => {
+    expect(wrapBackup(`rm "/opt/a b/c.txt"`, ENABLED, TS)).toContain(`cp -a '/opt/a b/c.txt'`);
+    expect(wrapBackup('rm /opt/a\\ b/c.txt', ENABLED, TS)).toContain(`cp -a '/opt/a b/c.txt'`);
+  });
+
+  it('captures a quoted redirect target whole', () => {
+    const r = wrapBackup(`echo hi > '/var/log/my app.log'`, ENABLED, TS);
+    expect(r).toContain(`cp -a '/var/log/my app.log'`);
+  });
+
+  it('does not abort the command when the target does not exist', () => {
+    // `rm` of a file that exists on only some servers must still run on
+    // the rest — a missing file is not a backup failure.
+    const r = wrapBackup('rm /tmp/maybe-missing', ENABLED, TS);
+    expect(r).toContain('[ ! -e /tmp/maybe-missing ] ||');
+  });
+
+  it('only claims "[backup]" when a copy actually happened', () => {
+    // `A || B && C` parses as `(A || B) && C`; the inner braces keep the
+    // echo attached to the copy.
+    const r = wrapBackup('rm /tmp/x', ENABLED, TS);
+    expect(r).toContain('|| { cp -a /tmp/x');
+  });
+});
+
+describe('targets the wrapper cannot resolve', () => {
+  it("parses ANSI-C quoting ($'…') into the real path", () => {
+    // bash resolves `$'…'` escapes before the command runs; treating the
+    // `$` as an ordinary character produced a target that matches nothing,
+    // so the backup silently no-opped while the rm still deleted the file.
+    const r = wrapBackup(`rm $'/tmp/a\\tb.txt'`, ENABLED, TS);
+    // The backup copies the RESOLVED path (real tab), while the `then`
+    // branch still runs the operator's original text verbatim.
+    expect(r).toContain(`cp -a '/tmp/a\tb.txt'`);
+    expect(r).toContain(`rm $'/tmp/a\\tb.txt'`);
+  });
+
+  it("handles $' with an escaped quote inside", () => {
+    const r = wrapBackup(String.raw`rm $'/tmp/it\'s here'`, ENABLED, TS);
+    expect(r).toContain(`cp -a '/tmp/it'\\''s here'`);
+  });
+
+  it('SKIPS and warns for an unexpanded variable rather than pretending', () => {
+    const r = wrapBackup('rm $TARGET', ENABLED, TS);
+    expect(r).toContain('[WARN]');
+    expect(r).toContain('rm $TARGET');
+    expect(r).not.toContain('cp -a');
+  });
+
+  it('SKIPS and warns for command substitution', () => {
+    const r = wrapBackup('rm $(cat /tmp/list)', ENABLED, TS);
+    expect(r).toContain('[WARN]');
+    // The `$(cat` fragment is never handed to cp — only a resolvable
+    // token could be, and the operator is told the backup was partial.
+    expect(r).not.toContain('cp -a $');
+  });
+
+  it('shares one stamp across every target of a single command', () => {
+    // Two targets, one command → one operation → one identifier.
+    const r = wrapBackup('rm /etc/a.conf /var/b.conf', ENABLED, TS);
+    expect((r.match(new RegExp(TS, 'g')) ?? []).length).toBe(2);
   });
 });

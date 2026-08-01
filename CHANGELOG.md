@@ -3,6 +3,29 @@
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.10.0] — 2026-08-02
+
+### Added
+- **Copy files and directories between servers**: right-click a path in the Console → **Advanced** → copy it from that server to every other ticked server, at the same path. Directories offer either an exact replica (files missing on the source are removed on the targets) or a copy-over that leaves extra files in place, and you choose whether the copies keep the source's timestamps.
+- **Backup into the backup directory** as a menu action, for files and directories, on one server or all ticked ones — the same mirrored layout the automatic backups use.
+- Backup menu entries for directories (previously files only).
+- **Advanced submenu** in the Console context menu, grouping the lower-frequency actions by destination so the top level stays short.
+
+### Changed
+- Timestamps in file names are now UTC in compact ISO form (`20260801T160518Z`), generated once per operation so every server in one fan-out gets the same name. Previously each server stamped its own, which also produced a literal `%3N` on servers without GNU `date`.
+- `safety.autoBackup.backupDir` has no default any more. Set it to a directory your SSH user can write; enabling automatic backup without it is now reported when the config loads, instead of silently pointing at `/opt/backup`.
+- `settings.remoteTempDir` falls back to the SSH user's home directory when it can't be created on a server, instead of failing the operation.
+- Locally packed folders no longer carry macOS `.DS_Store` / `._*` metadata onto Linux servers.
+- Delete actions turn red on hover rather than standing out permanently; menu rows show a clearer hover highlight; long paths no longer stretch the menu across the screen.
+- Dropping files onto the Console panel is no longer offered — the editor intercepts those drops. Use the **Servers** tree (also supports folders, with no size limit).
+
+### Fixed
+- A destructive command on a path containing spaces failed with a confusing "No such file or directory": the auto-backup wrapper split quoted paths on whitespace. It now understands shell quoting.
+- A command targeting a file that exists on only some servers no longer aborts on the rest — a missing target is not a backup failure.
+- Uploads from the panel now go through the auto-connect confirmation like every other batch action.
+- Directory contents are backed up before an upload extracts over them.
+- Downloads land under `<workdir>/download/` with the remote file's own modification time preserved.
+
 ## [0.9.0] — 2026-08-01
 
 ### Added

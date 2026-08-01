@@ -94,8 +94,34 @@ export const warnPatternSchema = z.object({
 
 export const autoBackupSchema = z.object({
   enabled: z.boolean().default(false),
-  backupDir: z.string().default('/opt/backup'),
-  commands: z.array(z.string()).default(['rm', 'mv', 'cp', '>', 'sed'])
+  /**
+   * Where backups are kept, mirroring the original path underneath.
+   * NO default on purpose: a guessed directory (`/opt/backup`) is a
+   * directory the operator never chose and usually can't write, so
+   * backups would silently fail or land somewhere unexpected. Unset
+   * means "backups are not configured" — automatic backup then can't be
+   * enabled (see the refine below) and the explicit backup action says
+   * so instead of inventing a location.
+   */
+  backupDir: z.string().min(1).optional(),
+  // 'upload' covers SFTP writes (📎 upload, drag-and-drop, upload tasks).
+  // It belongs in the default for the same reason destCheck defaults to
+  // including it: an upload silently replacing a remote file is exactly
+  // the case a backup exists for. Omitting it made `autoBackup: {enabled:
+  // true}` (no explicit commands list) silently skip every upload.
+  commands: z.array(z.string()).default(['rm', 'mv', 'cp', '>', 'sed', 'upload'])
+}).superRefine((cfg, ctx) => {
+  // Turning the safety net on without saying where copies go would fail
+  // on the first destructive command — and, because backup failure
+  // aborts the command, block work rather than protect it. Catch it at
+  // config-load time instead.
+  if (cfg.enabled && !cfg.backupDir) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'safety.autoBackup.enabled is true but backupDir is not set — ' +
+        'add backupDir: /path/your/ssh/user/can/write'
+    });
+  }
 });
 
 export const destCheckSchema = z.object({

@@ -29,11 +29,16 @@ settings:
                            #   confirm = modal lists them first (default)
                            #   always  = connect without asking
                            #   never   = skip disconnected servers
-  remoteTempDir: /tmp      # remote staging dir for `script` task bodies and
-                           # "Download as archive…" tars. Point at a writable
-                           # (and executable, for scripts) dir when /tmp is
-                           # noexec/restricted, e.g. /home/deploy/.fleet-tmp.
+  remoteTempDir: /tmp      # remote staging dir for `script` task bodies,
+                           # "Download as archive…" tars and directory sync.
+                           # Point at a writable (and executable, for
+                           # scripts) dir when /tmp is noexec/restricted —
+                           # /var/tmp/ssh-fleet is the usual second choice.
                            # Absolute path, no `~`; auto-created if missing.
+                           # Must be creatable BY THE SSH USER on every
+                           # server: a path under someone else's home
+                           # (/home/deploy/…) fails everywhere but that
+                           # one account.
   # groupOrder: [prod, canary]   # display order of server groups in the
                            # sidebar; unlisted groups follow alphabetically.
                            # Easiest maintained via right-click a group →

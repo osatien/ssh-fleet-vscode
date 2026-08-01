@@ -10,7 +10,9 @@ import { confirmDestCheck, confirmDestOverwrite } from './destCheck.js';
 import { detectModifying } from './safety.js';
 import type { OutputManager } from '../output/channel.js';
 import { log } from '../util/logger.js';
+import { stagingToken, utcStamp } from '../util/timestamp.js';
 import { gateAutoConnect } from './autoConnect.js';
+import { resolveRemoteStagingDir } from './upload.js';
 
 export interface RunTaskOptions {
   task: TaskConfig;
@@ -26,6 +28,10 @@ export interface RunTaskOptions {
    * not "wherever VSCode happens to think CWD is."
    */
   workspaceRoot?: string;
+  /** One UTC stamp shared by every server in this task run, so the
+   *  backups an `upload` task displaces are named identically fleet-wide
+   *  (set by runTaskOnServers; see util/timestamp.ts). */
+  backupStamp?: string;
 }
 
 function expandHome(p: string): string {
@@ -155,8 +161,9 @@ export async function runTaskOnServers(opts: RunTaskOptions): Promise<void> {
   // in the tree.
   output.header(`▶ Running task on ${servers.length} server(s): ${summary}`);
 
+  const runOpts: RunTaskOptions = { ...opts, backupStamp: utcStamp() };
   const results: PerServerResult[] = await Promise.all(
-    servers.map(server => runTaskOnSingleServer(server, opts, taskTimeoutMs))
+    servers.map(server => runTaskOnSingleServer(server, runOpts, taskTimeoutMs))
   );
 
   const ok = results.filter(r => r.ok).length;
@@ -227,7 +234,7 @@ async function runTaskOnSingleServer(
       // command we run via runRemoteCommand. Returns null when the
       // operator's config has autoBackup off OR 'upload' missing from
       // commands, in which case we skip straight to write.
-      const backupCmd = buildSftpBackupCommand(task.dest!, config.safety.autoBackup);
+      const backupCmd = buildSftpBackupCommand(task.dest!, config.safety.autoBackup, opts.backupStamp);
       if (backupCmd) {
         const r = await runRemoteCommand(conn, backupCmd, { timeoutMs: 30_000 });
         if (r.exitCode !== 0) {
@@ -257,12 +264,19 @@ async function runTaskOnSingleServer(
     if (task.type === 'script') {
       const localPath = resolveLocalPath(task.src!, opts.workspaceRoot);
       const baseName = path.basename(localPath);
-      const tmpDir = opts.config.settings.remoteTempDir.replace(/\/+$/, '') || '/';
-      const remoteTmp = `${tmpDir}/_ssh-fleet_${Date.now()}_${baseName}`;
+      // Staging dir is resolved per server: remoteTempDir may be
+      // unwritable here (locked-down /tmp, or a path under another
+      // account's home) — fall back to $HOME rather than failing the run.
+      const tmpDir = await resolveRemoteStagingDir(
+        conn,
+        opts.config.settings.remoteTempDir,
+        (used, wanted) => output.line(
+          server.name,
+          `⚠ settings.remoteTempDir (${wanted}) is not writable here — staged in ${used} instead`
+        )
+      );
+      const remoteTmp = `${tmpDir}/_ssh-fleet_${stagingToken()}_${baseName}`;
       const data = await fs.readFile(localPath);
-      // Custom staging dirs (settings.remoteTempDir) may not exist yet —
-      // create on demand so the first script run doesn't fail on ENOENT.
-      await conn.sftp.mkdirP(tmpDir);
       await conn.sftp.writeFile(remoteTmp, data);
       try {
         // With an explicit interpreter (`interpreter: python3` etc.) the

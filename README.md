@@ -64,9 +64,10 @@ The published VSIX works on macOS / Linux / Windows from the same artifact — n
 | **Remote file editing — mirror** | Safer for production configs. **Download** a remote file into a local mirror; edit locally with zero network round-trips per save; **Push to Remote** (cloud-upload icon in editor title) when ready. Diff view on conflict. |
 | **Mount remote folder** | Add `ssh-fleet://<server>/<path>` as a workspace folder — the entire remote tree shows up in the Explorer with normal cmd+P file-find. |
 | **File upload** | Right-click any local file in the Explorer → **Upload Local File to Server…**. Tracks the upload in the mirror manifest so subsequent push/pull/diff work. |
+| **Drag-and-drop upload** | Drop files or folders onto the **Servers** tree to upload them to the ticked servers. A confirmation names the destination and the target servers first. Folders are packed to `.tar.gz` locally and can be extracted on arrival; existing files and directories are backed up first when `safety.autoBackup` is on. |
 | **Auto-reconnect** | TCP drops trigger 1s → 30s exponential-backoff reconnect (6 attempts). Explicit disconnect is honored. |
 | **Aliases** | YAML-defined aliases (`ll: "ls -ltrah"`) auto-installed in every shell on connect. |
-| **Auto-backup** | When the user types a destructive command (`rm`, `mv`, `cp`, `sed -i`, `> /path/file`), the extension first copies the target to `$BACKUP_DIR/<original path>.<timestamp>` — the backup tree mirrors the real tree, so restore paths are obvious and same-named files never collide. Wildcards skipped with a warning. |
+| **Auto-backup** | When the user types a destructive command (`rm`, `mv`, `cp`, `sed -i`, `> /path/file`), the extension first copies the target to `$BACKUP_DIR/<original path>.<timestamp>` — the backup tree mirrors the real tree, so restore paths are obvious and same-named files never collide. Wildcards skipped with a warning. Requires `safety.autoBackup.backupDir` to be set; there is no default. |
 | **Dest-check** | Before `cp` / `mv` / `tee` / `>` runs, the extension stats the destination path on every target server; if it already exists, a modal asks for explicit overwrite confirmation (skipped per-server when the path is missing). |
 | **Safety patterns** | Glob-pattern server tags (`*prod*` → label `PROD` color `#dc2626`). Renders as a colored emoji badge in the TreeView. Modal confirmation before any destructive command on a tagged server. |
 | **Bookmarks** | Saved remote paths, available via QuickPick to insert into the active SSH terminal. |
@@ -319,10 +320,13 @@ settings:
                                  # 'always' connects without asking,
                                  # 'never' skips disconnected servers.
   remoteTempDir: /tmp            # remote staging dir for `script` task
-                                 # bodies and "Download as archive…" tars.
-                                 # Point at a writable (and executable)
-                                 # dir when /tmp is noexec/restricted.
-                                 # Absolute path, no `~`; auto-created.
+                                 # bodies, "Download as archive…" tars and
+                                 # directory sync. Point at a writable (and
+                                 # executable) dir when /tmp is noexec —
+                                 # e.g. /var/tmp/ssh-fleet. Absolute path,
+                                 # no `~`, and creatable by the SSH user on
+                                 # every server; auto-created if missing,
+                                 # falling back to $HOME when it can't be.
   archiveFormat: auto            # 'auto' | 'zip' | 'tar.gz' — controls the
                                  # right-click "Download as archive…" output.
                                  # 'auto' tries zip first, falls back to
@@ -362,6 +366,33 @@ refuses extensions that look binary (`.so`, `.tar.gz`, `.png`, `.pdf`, …)
 unless you confirm a modal — those would render as garbage in the
 editor. Raise the caps if you genuinely need to open / download larger
 files; you accept the consequence (slow editor, RAM use, disk fill).
+
+## Timestamps in file names
+
+Every timestamp this extension writes into a file name — backups, downloaded
+copies, staged archives — is **UTC in ISO 8601 basic form, marked with a
+trailing `Z`**, and is generated once per operation on your machine:
+
+```
+/opt/backup/opt/app/config.yml.20260801T140530Z    # backup
+<workdir>/download/config_web-01_20260801T140530Z.yml  # download
+```
+
+One fan-out gets **one** identifier, so `ls`, `find -name '*20260801T1405*'`
+and bulk cleanup can pick out "everything from that change" across the whole
+fleet. Two consequences worth knowing:
+
+- The name will not match either wall clock when your workstation and your
+  servers sit in different zones — that's why it says `Z`. To read a backup's
+  creation time in the server's own zone, use `ls -lc` or `stat -c %z`
+  (note `cp -a` preserves the *original* file's mtime on the copy, so `ls -l`
+  shows when the content was last edited, not when the backup was taken).
+- UTC is also why a backup taken during a daylight-saving fall-back hour can't
+  collide with, or sort ahead of, one taken an hour earlier.
+
+The one exception is the same-directory `.bakYYYYMMDD` copy, which uses **your**
+calendar date — it's a short human "did I already back this up today?" label,
+and the menu item shows the exact suffix before you click it.
 
 ## Two file-editing models — when to use which
 

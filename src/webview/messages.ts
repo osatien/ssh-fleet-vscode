@@ -155,24 +155,31 @@ export type WebToExtMessage =
   /** User clicked the inline "📎 Files" button — extension shows the
    *  native file picker and replies with `uploadFilesPicked`. */
   | { type: 'uploadPickFiles' }
-  /** Files dropped onto the panel — upload into the common cwd of the
-   *  selected servers. At most one of the two arrays is non-empty:
-   *  `uris` carries file:// URIs when the drag source provided them
-   *  (drag from the VSCode Explorer); `files` carries name + base64
-   *  content when only raw File objects were available (drag from the
-   *  OS file manager — the sandboxed webview cannot see their paths). */
-  | { type: 'uploadDropped'; uris: string[]; files: { name: string; base64: string }[] }
   /** User clicked the inline "Upload" button with values already filled in
    *  on the row. `paths` are absolute local fsPaths from the prior pick. */
   | { type: 'uploadAdhoc'; paths: string[]; dest: string; exec: boolean }
   /** Read a remote text file via SFTP and place its contents on the
    *  operator's clipboard. Powers the "Copy file content" ctx-menu item. */
   | { type: 'pathCopyContent'; server: string; path: string }
-  /** Sibling-copy backup: `cp -p <path> <path>.bakYYYYMMDD` on that
+  /**
+   * Copy a file/directory FROM the server it was clicked on TO every
+   * other ticked server, at the same absolute path.
+   * `mode` only matters for directories:
+   *  - 'replica' — target becomes an exact copy; files present there but
+   *    not on the source are deleted (staged unpack + atomic swap)
+   *  - 'merge'   — unpack over the target; same-named files are
+   *    replaced, anything else already there is left alone
+   */
+  | { type: 'pathSyncToSelected'; server: string; path: string; isDir: boolean; mode: 'replica' | 'merge' }
+  /** Sibling-copy backup: `cp -a <path> <path>.bakYYYYMMDD` on that
    *  server. A same-day repeat appends _HHMMSS instead of clobbering. */
   | { type: 'pathBackup'; server: string; path: string }
   /** Same sibling-copy backup on every currently-selected server. */
   | { type: 'pathBackupMany'; path: string }
+  /** Archive-style backup: copy into `safety.autoBackup.backupDir`
+   *  under the mirrored original path. `many` fans out to every ticked
+   *  server instead of just the one clicked. */
+  | { type: 'pathBackupToDir'; server: string; path: string; many: boolean }
   /** Open the same path on every ticked server (multi-server view). */
   | { type: 'pathOpenOnSelected'; path: string }
   /** Run `cd <path> && <lsCommand>` on every ticked server. The webview

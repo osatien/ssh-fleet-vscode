@@ -172,6 +172,21 @@ export class SshSftp {
     });
   }
 
+  /** Set a remote file's access/modification times. Seconds since epoch
+   *  (the SFTP wire unit) — callers holding JS milliseconds must divide. */
+  async utimes(path: string, atimeSec: number, mtimeSec: number): Promise<void> {
+    const sftp = await this.ensure();
+    return new Promise<void>((resolve, reject) => {
+      sftp.utimes(path, atimeSec, mtimeSec, err => {
+        if (err) {
+          reject(err);
+          return;
+        }
+        resolve();
+      });
+    });
+  }
+
   async unlink(path: string): Promise<void> {
     const sftp = await this.ensure();
     return new Promise<void>((resolve, reject) => {

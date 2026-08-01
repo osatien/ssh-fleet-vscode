@@ -107,126 +107,9 @@ document.addEventListener('DOMContentLoaded', () => {
   ctxMenu = document.getElementById('ctxMenu');
 
   bindUI();
-  bindFileDrop();
   renderTabBar();
   vscode.postMessage({ type: 'ready' });
 });
-
-// ---------- Drag-and-drop upload ----------
-//
-// Files dropped anywhere on the panel upload into the common cwd of the
-// selected servers (extension side reuses the ad-hoc upload pipeline, so
-// the overwrite confirmation and auto-backup apply). Two source shapes:
-//  - VSCode Explorer drags carry text/uri-list (file:// URIs) — sent as
-//    URIs, the extension reads from disk directly (no size concern).
-//  - OS file-manager drags carry only File objects (the sandboxed
-//    webview can't see their paths) — content is read here and sent
-//    base64; capped, because it rides the postMessage JSON channel.
-const DROP_MAX_BYTES = 20 * 1024 * 1024;
-let dropOverlay = null;
-let dragDepth = 0;
-
-function dragHasFiles(ev) {
-  const types = ev.dataTransfer ? Array.from(ev.dataTransfer.types) : [];
-  return types.includes('Files') || types.includes('text/uri-list');
-}
-
-function showDropOverlay() {
-  if (!dropOverlay) {
-    dropOverlay = document.createElement('div');
-    dropOverlay.className = 'drop-overlay';
-    document.body.appendChild(dropOverlay);
-  }
-  const n = state.selectedCount ?? 0;
-  dropOverlay.textContent =
-    n === 0 ? 'Tick at least one server to drop-upload'
-      : state.cwdMixed ? 'Selected servers are in different directories — cd to a common one first'
-        : `Drop to upload → ${state.cwdCommon ?? '~'} on ${n} server(s)`;
-  dropOverlay.classList.remove('hidden');
-}
-
-function hideDropOverlay() {
-  dragDepth = 0;
-  if (dropOverlay) dropOverlay.classList.add('hidden');
-}
-
-function bindFileDrop() {
-  window.addEventListener('dragenter', (ev) => {
-    if (!dragHasFiles(ev)) return;
-    ev.preventDefault();
-    dragDepth++;
-    showDropOverlay();
-  });
-  window.addEventListener('dragover', (ev) => {
-    if (!dragHasFiles(ev)) return;
-    ev.preventDefault();
-    ev.dataTransfer.dropEffect = 'copy';
-  });
-  window.addEventListener('dragleave', (ev) => {
-    if (!dragHasFiles(ev)) return;
-    dragDepth--;
-    if (dragDepth <= 0) hideDropOverlay();
-  });
-  window.addEventListener('drop', (ev) => {
-    if (!dragHasFiles(ev)) return;
-    ev.preventDefault();
-    hideDropOverlay();
-    void handleFileDrop(ev.dataTransfer);
-  });
-}
-
-async function handleFileDrop(dt) {
-  // Folder detection MUST run synchronously before any await —
-  // DataTransfer items are dead once the drop handler yields. Folders
-  // can't cross the webview channel (their File objects are unreadable
-  // here); the Servers-tree drop packs them into tar.gz automatically,
-  // so redirect there rather than half-uploading a mixed drop.
-  const entries = dt.items ? Array.from(dt.items) : [];
-  const hasFolder = entries.some(
-    (it) => typeof it.webkitGetAsEntry === 'function' && it.webkitGetAsEntry()?.isDirectory
-  );
-  if (hasFolder) {
-    vscode.postMessage({
-      type: 'notify',
-      level: 'warn',
-      text: 'Folders can\'t be uploaded from the panel — drop them onto the Servers tree instead (they are packed to .tar.gz automatically, with optional remote extraction).'
-    });
-    return;
-  }
-  const uriList = dt.getData('text/uri-list') || '';
-  const uris = uriList.split(/\r?\n/)
-    .map((s) => s.trim())
-    .filter((s) => s && !s.startsWith('#') && s.startsWith('file:'));
-
-  const files = [];
-  if (uris.length === 0 && dt.files && dt.files.length > 0) {
-    let total = 0;
-    for (const f of dt.files) total += f.size;
-    if (total > DROP_MAX_BYTES) {
-      vscode.postMessage({
-        type: 'notify',
-        level: 'warn',
-        text: `Drop too large (${(total / 1024 / 1024).toFixed(1)} MB > 20 MB) — use the 📎 Files button for big uploads.`
-      });
-      return;
-    }
-    for (const f of dt.files) {
-      files.push({ name: f.name, base64: await readFileAsBase64(f) });
-    }
-  }
-  if (uris.length === 0 && files.length === 0) return;
-  vscode.postMessage({ type: 'uploadDropped', uris, files });
-}
-
-function readFileAsBase64(file) {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    // readAsDataURL yields "data:<mime>;base64,<payload>" — keep payload.
-    r.onload = () => resolve(String(r.result).split(',')[1] ?? '');
-    r.onerror = () => reject(r.error ?? new Error('file read failed'));
-    r.readAsDataURL(file);
-  });
-}
 
 window.addEventListener('message', (event) => {
   const msg = event.data;
@@ -726,7 +609,7 @@ function bindUI() {
   outputElem.addEventListener('contextmenu', onOutputContextMenu);
 
   document.addEventListener('click', (ev) => {
-    if (!ctxMenu.contains(ev.target)) ctxMenu.classList.add('hidden');
+    if (!ctxMenu.contains(ev.target) && !(activeSubmenu && activeSubmenu.contains(ev.target))) hideCtxMenu();
     closeAllDropdowns(ev);
   });
 }
@@ -1838,6 +1721,10 @@ function onOutputContextMenu(ev) {
   // LAST section of the menu (below even the tab-switch items) — a
   // fenced "danger zone" that can't sit adjacent to safe items.
   const dangerItems = [];
+  // Lower-frequency operations get folded into an "Advanced ▸" submenu
+  // so the top level stays scannable — the common actions (open,
+  // download, cd, bookmark) should never need scrolling past.
+  const advancedItems = [];
   if (pathTarget && pathServer) {
     const selectedCount = state.selectedCount ?? 0;
     items.push({ kind: 'label', label: `${pathServer}:${pathTarget}` });
@@ -1898,6 +1785,36 @@ function onOutputContextMenu(ev) {
         label: 'Bookmark this directory',
         action: () => vscode.postMessage({ type: 'bookmarkAdd', path: pathTarget })
       });
+      // Two distinct destinations, so they get their own headers — four
+      // near-identical "Backup …" rows in a row were easy to mis-click.
+      advancedItems.push({ kind: 'group', label: 'Copy beside the original' });
+      advancedItems.push({
+        label: `On ${pathServer} — adds ${bakSuffixToday()}`,
+        action: () => vscode.postMessage({ type: 'pathBackup', server: pathServer, path: pathTarget })
+      });
+      if (selectedCount > 1) {
+        advancedItems.push({
+          label: `On all selected (${selectedCount}) — adds ${bakSuffixToday()}`,
+          action: () => vscode.postMessage({ type: 'pathBackupMany', path: pathTarget })
+        });
+      }
+      pushArchiveBackupItems(advancedItems, pathServer, pathTarget, selectedCount);
+      if (selectedCount > 1) {
+        advancedItems.push({ kind: 'sep' });
+        advancedItems.push({ kind: 'group', label: 'Copy to other servers' });
+        advancedItems.push({
+          label: `Replicate directory → other selected (${selectedCount - 1})… (exact copy)`,
+          action: () => vscode.postMessage({
+            type: 'pathSyncToSelected', server: pathServer, path: pathTarget, isDir: true, mode: 'replica'
+          })
+        });
+        advancedItems.push({
+          label: `Copy directory over → other selected (${selectedCount - 1})… (keep extra files)`,
+          action: () => vscode.postMessage({
+            type: 'pathSyncToSelected', server: pathServer, path: pathTarget, isDir: true, mode: 'merge'
+          })
+        });
+      }
       // Scope is spelled out per delete item — in the danger zone they
       // sit outside their "On {server}" / "On all selected" headers.
       dangerItems.push({
@@ -1927,10 +1844,20 @@ function onOutputContextMenu(ev) {
         label: 'Download…',
         action: () => vscode.postMessage({ type: 'pathDownload', server: pathServer, path: pathTarget })
       });
-      items.push({
-        label: `Backup (copy + ${bakSuffixToday()})`,
+      // Two distinct destinations, so they get their own headers — four
+      // near-identical "Backup …" rows in a row were easy to mis-click.
+      advancedItems.push({ kind: 'group', label: 'Copy beside the original' });
+      advancedItems.push({
+        label: `On ${pathServer} — adds ${bakSuffixToday()}`,
         action: () => vscode.postMessage({ type: 'pathBackup', server: pathServer, path: pathTarget })
       });
+      if (selectedCount > 1) {
+        advancedItems.push({
+          label: `On all selected (${selectedCount}) — adds ${bakSuffixToday()}`,
+          action: () => vscode.postMessage({ type: 'pathBackupMany', path: pathTarget })
+        });
+      }
+      pushArchiveBackupItems(advancedItems, pathServer, pathTarget, selectedCount);
       // ── On all selected (N) ── only when N > 1 to avoid clutter.
       // Extension owns the modal confirms for these — see :se /
       // pathDownloadMany / pathDeleteMany handlers.
@@ -1944,10 +1871,6 @@ function onOutputContextMenu(ev) {
         items.push({
           label: 'Download from all selected…',
           action: () => vscode.postMessage({ type: 'pathDownloadMany', path: pathTarget })
-        });
-        items.push({
-          label: `Backup on all selected (copy + ${bakSuffixToday()})`,
-          action: () => vscode.postMessage({ type: 'pathBackupMany', path: pathTarget })
         });
       }
       // ── Navigate ──
@@ -1967,6 +1890,16 @@ function onOutputContextMenu(ev) {
         label: 'Bookmark containing directory',
         action: () => vscode.postMessage({ type: 'bookmarkAdd', path: fileParent })
       });
+      if (selectedCount > 1) {
+        advancedItems.push({ kind: 'sep' });
+        advancedItems.push({ kind: 'group', label: 'Copy to other servers' });
+        advancedItems.push({
+          label: `Copy this file → other selected (${selectedCount - 1})…`,
+          action: () => vscode.postMessage({
+            type: 'pathSyncToSelected', server: pathServer, path: pathTarget, isDir: false, mode: 'merge'
+          })
+        });
+      }
       dangerItems.push({
         label: `Delete file on ${pathServer}…`,
         danger: true,
@@ -2001,6 +1934,11 @@ function onOutputContextMenu(ev) {
     }
   }
 
+  if (advancedItems.length > 0) {
+    items.push({ kind: 'sep' });
+    items.push({ kind: 'submenu', label: 'Advanced', items: advancedItems });
+  }
+
   // Danger zone renders dead last, below everything including tab nav.
   if (dangerItems.length > 0) {
     items.push({ kind: 'sep' });
@@ -2019,44 +1957,114 @@ function findClosestLine(node) {
   return null;
 }
 
-function showCtxMenu(x, y, items) {
-  removeAllChildren(ctxMenu);
-  for (const it of items) {
-    if (it.kind === 'sep') {
-      const sep = document.createElement('div');
-      sep.className = 'ctx-sep';
-      ctxMenu.appendChild(sep);
-    } else if (it.kind === 'label') {
-      const label = document.createElement('div');
-      label.className = 'ctx-label';
-      label.textContent = it.label;
-      ctxMenu.appendChild(label);
-    } else if (it.kind === 'group') {
-      // Section header — like ctx-label but smaller and dimmed, used to
-      // declare scope for the items below ("On {server}" vs "On all
-      // selected"). Helps the operator see at a glance which actions
-      // affect one host vs all of them.
-      const g = document.createElement('div');
-      g.className = 'ctx-group' + (it.danger ? ' danger-zone' : '');
-      g.textContent = it.label;
-      ctxMenu.appendChild(g);
-    } else {
-      const btn = document.createElement('button');
-      btn.className = 'ctx-item' + (it.danger ? ' danger' : '');
-      btn.textContent = it.label;
-      if (it.title) btn.title = it.title;
-      if (it.disabled) {
-        btn.disabled = true;
-        btn.classList.add('disabled');
-      } else {
-        btn.onclick = () => {
-          ctxMenu.classList.add('hidden');
-          it.action();
-        };
-      }
-      ctxMenu.appendChild(btn);
-    }
+/** The one open submenu panel, if any — body-level so it can't be
+ *  clipped by the (scrollable) menu it belongs to. */
+let activeSubmenu = null;
+
+function closeSubmenu() {
+  if (activeSubmenu) {
+    activeSubmenu.remove();
+    activeSubmenu = null;
   }
+}
+
+/** Hide the context menu and any submenu it opened. Every dismissal
+ *  path goes through here so a body-level panel can never outlive its
+ *  parent menu. */
+function hideCtxMenu() {
+  ctxMenu.classList.add('hidden');
+  closeSubmenu();
+}
+
+/** Render one menu entry into `container`. Recursive: a `submenu` entry
+ *  renders its children into a body-level panel shown on hover. */
+function appendCtxItem(container, it) {
+  if (it.kind === 'sep') {
+    const sep = document.createElement('div');
+    sep.className = 'ctx-sep';
+    container.appendChild(sep);
+    return;
+  }
+  if (it.kind === 'label') {
+    const label = document.createElement('div');
+    label.className = 'ctx-label';
+    label.textContent = it.label;
+    container.appendChild(label);
+    return;
+  }
+  if (it.kind === 'group') {
+    // Section header — like ctx-label but smaller and dimmed, used to
+    // declare scope for the items below ("On {server}" vs "On all
+    // selected"). Helps the operator see at a glance which actions
+    // affect one host vs all of them.
+    const g = document.createElement('div');
+    g.className = 'ctx-group' + (it.danger ? ' danger-zone' : '');
+    g.textContent = it.label;
+    container.appendChild(g);
+    return;
+  }
+  if (it.kind === 'submenu') {
+    const trigger = document.createElement('button');
+    trigger.className = 'ctx-item ctx-submenu-trigger';
+    trigger.textContent = it.label;
+    let closeTimer = null;
+    const open = () => {
+      if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+      closeSubmenu();
+      // The panel lives on document.body, NOT inside the menu: the menu
+      // scrolls when it's taller than the window, and a scroll container
+      // clips anything positioned outside it. Fixed positioning against
+      // the trigger's rect also lets the panel flip left / ride up
+      // without fighting the parent's own edge-flipping.
+      const panel = document.createElement('div');
+      panel.className = 'ctx-submenu';
+      for (const sub of it.items) appendCtxItem(panel, sub);
+      document.body.appendChild(panel);
+      activeSubmenu = panel;
+      const t = trigger.getBoundingClientRect();
+      panel.style.left = `${t.right}px`;
+      panel.style.top = `${t.top - 4}px`;
+      const r = panel.getBoundingClientRect();
+      if (r.right > window.innerWidth) {
+        panel.style.left = `${Math.max(4, t.left - r.width)}px`;
+      }
+      if (r.bottom > window.innerHeight) {
+        panel.style.top = `${Math.max(4, window.innerHeight - r.height - 4)}px`;
+      }
+      // Keep it open while the pointer is inside it; closing is deferred
+      // so the diagonal trip from the row to the panel doesn't kill it.
+      panel.onmouseenter = () => { if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; } };
+      panel.onmouseleave = () => { closeTimer = setTimeout(closeSubmenu, 150); };
+    };
+    trigger.onmouseenter = open;
+    trigger.onmouseleave = () => { closeTimer = setTimeout(closeSubmenu, 150); };
+    trigger.onclick = ev => {
+      ev.stopPropagation();
+      if (activeSubmenu) closeSubmenu(); else open();
+    };
+    container.appendChild(trigger);
+    return;
+  }
+  const btn = document.createElement('button');
+  btn.className = 'ctx-item' + (it.danger ? ' danger' : '');
+  btn.textContent = it.label;
+  if (it.title) btn.title = it.title;
+  if (it.disabled) {
+    btn.disabled = true;
+    btn.classList.add('disabled');
+  } else {
+    btn.onclick = () => {
+      hideCtxMenu();
+      it.action();
+    };
+  }
+  container.appendChild(btn);
+}
+
+function showCtxMenu(x, y, items) {
+  closeSubmenu();
+  removeAllChildren(ctxMenu);
+  for (const it of items) appendCtxItem(ctxMenu, it);
   ctxMenu.style.left = `${x}px`;
   ctxMenu.style.top = `${y}px`;
   ctxMenu.classList.remove('hidden');
@@ -2671,6 +2679,31 @@ function dirOf(p) {
 /** Today's backup suffix for menu labels, e.g. ".bak20260729". LOCAL
  *  date (not toISOString/UTC) so the label matches the name the
  *  extension host actually creates — see panel.ts backupDestFor. */
+/** The "archive into <backupDir>" rows of the Advanced submenu. Kept in
+ *  their own labelled group: they sit next to the same-directory copy
+ *  actions, whose labels differ only by destination, and four adjacent
+ *  near-identical "Backup …" rows were easy to mis-click. Emitted only
+ *  when safety.autoBackup.backupDir is actually configured. */
+function pushArchiveBackupItems(items, server, target, selectedCount) {
+  if (!state.backupDir) return;
+  items.push({ kind: 'sep' });
+  items.push({ kind: 'group', label: `Archive into ${state.backupDir}` });
+  items.push({
+    label: `On ${server}`,
+    action: () => vscode.postMessage({
+      type: 'pathBackupToDir', server, path: target, many: false
+    })
+  });
+  if (selectedCount > 1) {
+    items.push({
+      label: `On all selected (${selectedCount})`,
+      action: () => vscode.postMessage({
+        type: 'pathBackupToDir', server, path: target, many: true
+      })
+    });
+  }
+}
+
 function bakSuffixToday() {
   const d = new Date();
   const pad = (n) => String(n).padStart(2, '0');

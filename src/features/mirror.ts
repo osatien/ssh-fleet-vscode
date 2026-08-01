@@ -308,6 +308,19 @@ export class MirrorStore implements vscode.Disposable {
       throw err;
     }
 
+    // Carry the remote mtime onto the local copy so the mirror reflects
+    // "when this file was last changed", not "when I fetched it" —
+    // otherwise every download looks brand new locally and sorting by
+    // date in a file manager tells you nothing. Best-effort: a failure
+    // here must not invalidate an otherwise complete download.
+    if (stat.mtime > 0) {
+      try {
+        await fs.utimes(localPath, new Date(stat.mtime), new Date(stat.mtime));
+      } catch (err) {
+        log.warn(`Mirror: could not set local mtime on ${localPath}: ${(err as Error).message}`);
+      }
+    }
+
     const entry: MirrorEntry = {
       localPath,
       serverName,
@@ -344,7 +357,10 @@ export class MirrorStore implements vscode.Disposable {
     if (backupCmd) {
       const r = await runRemoteCommand(conn, backupCmd, { timeoutMs: 30_000 });
       if (r.exitCode !== 0) {
-        throw new Error(`auto-backup failed: ${r.stderr.trim() || r.stdout.trim() || `exit ${r.exitCode}`}`);
+        throw new Error(
+              `auto-backup failed: ${r.stderr.trim() || r.stdout.trim() || `exit ${r.exitCode}`}` +
+              ` (backupDir: ${this.config.config.safety.autoBackup.backupDir}) — the write was NOT performed`
+            );
       }
     }
     await conn.sftp.writeFile(remotePath, data);
@@ -427,7 +443,10 @@ export class MirrorStore implements vscode.Disposable {
     if (backupCmd) {
       const r = await runRemoteCommand(conn, backupCmd, { timeoutMs: 30_000 });
       if (r.exitCode !== 0) {
-        throw new Error(`auto-backup failed: ${r.stderr.trim() || r.stdout.trim() || `exit ${r.exitCode}`}`);
+        throw new Error(
+              `auto-backup failed: ${r.stderr.trim() || r.stdout.trim() || `exit ${r.exitCode}`}` +
+              ` (backupDir: ${this.config.config.safety.autoBackup.backupDir}) — the write was NOT performed`
+            );
       }
     }
     await conn.sftp.writeFile(entry.remotePath, data);

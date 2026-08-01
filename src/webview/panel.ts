@@ -18,12 +18,17 @@ import { runRemoteCommand } from '../ssh/runner.js';
 import type { SshConnection } from '../ssh/connection.js';
 import { detectInteractive, detectShellBuiltinPitfall, detectStdinBlocking } from '../features/safety.js';
 import { gateAutoConnect } from '../features/autoConnect.js';
-import { uploadToServers, promptUploadDest } from '../features/upload.js';
-import { wrapBackup } from '../features/backup.js';
+import {
+  uploadToServers,
+  extractArchivesOnServers,
+  resolveRemoteStagingDir
+} from '../features/upload.js';
+import { wrapBackup, buildSftpBackupCommand, buildExplicitBackupCommand } from '../features/backup.js';
 import { confirmDestCheck } from '../features/destCheck.js';
 import { detectModifying, globMatch } from '../features/safety.js';
 import { buildUri } from '../views/sshFileSystemProvider.js';
 import { log } from '../util/logger.js';
+import { utcStamp, stagingToken } from '../util/timestamp.js';
 import { ServerFilterState } from '../state/serverFilter.js';
 import type { ScheduledTask } from '../state/schedule.js';
 
@@ -228,7 +233,12 @@ export class SshFleetWebviewPanel {
       availableConfigs,
       warnByServer,
       backupEnabled: !!cfg.safety.autoBackup.enabled,
-      backupDir: cfg.safety.autoBackup.enabled ? cfg.safety.autoBackup.backupDir : undefined,
+      // Always sent: the explicit "Backup to <dir>" menu action works
+      // regardless of whether the automatic net is switched on, so the
+      // webview needs the path for its label either way. Consumers that
+      // only make sense when auto-backup runs (the 🛡 badge) gate on
+      // `backupEnabled` themselves.
+      backupDir: cfg.safety.autoBackup.backupDir,
       backupHealth: failedDetail !== undefined
         ? { overall: agg.overall, failedDetail }
         : { overall: agg.overall },
@@ -562,10 +572,6 @@ export class SshFleetWebviewPanel {
           });
           return;
         }
-        case 'uploadDropped': {
-          await this.handleUploadDropped(msg.uris, msg.files);
-          return;
-        }
         case 'uploadAdhoc': {
           const allowed = msg.paths.filter(p => this.pickedUploadPaths.has(p));
           if (allowed.length !== msg.paths.length) {
@@ -612,8 +618,16 @@ export class SshFleetWebviewPanel {
           await this.handleDelete(msg.server, msg.path, msg.isDir);
           return;
         }
+        case 'pathSyncToSelected': {
+          await this.handleSyncToSelected(msg.server, msg.path, msg.isDir, msg.mode);
+          return;
+        }
         case 'pathBackup': {
           await this.handleBackup(msg.server, msg.path);
+          return;
+        }
+        case 'pathBackupToDir': {
+          await this.handleBackupToDir(msg.server, msg.path, msg.many);
           return;
         }
         case 'pathBackupMany': {
@@ -1068,6 +1082,8 @@ export class SshFleetWebviewPanel {
           return;
         }
         if (!this.enforceCap(selected.length, ':dl')) return;
+        // One stamp for the whole fan-out (see relocateToDownload).
+        const batchStamp = utcStamp();
         const results = await Promise.all(selected.map(async name => {
           try {
             // Ensure connection BEFORE stat so the download cap always
@@ -1089,7 +1105,7 @@ export class SshFleetWebviewPanel {
             // all selected…" — land in <workspace>/download/ with the
             // hostname tag so the operator can ls all N versions side-by-
             // side instead of digging into N per-server mirror subdirs.
-            const finalPath = await this.relocateToDownload(entry.localPath, name, arg);
+            const finalPath = await this.relocateToDownload(entry.localPath, name, arg, batchStamp);
             this.postLine(`  ${name}: ✓ → ${finalPath}`);
             return finalPath;
           } catch (err) {
@@ -1279,86 +1295,238 @@ export class SshFleetWebviewPanel {
    * - `exec === true` chmods every uploaded file to 0755 after writing.
    */
   /**
-   * Drag-and-drop upload: files dropped anywhere on the panel land in
-   * the COMMON cwd of the selected servers. Two source shapes (see the
-   * `uploadDropped` message doc): file:// URIs are used as local paths
-   * directly; content-only drops are staged into a temp dir first so
-   * both shapes funnel into `handleUploadAdhoc` — which brings the
-   * dest-dir detection, overwrite confirmation (destCheck), auto-backup
-   * and per-server reporting for free.
+   * Server→server replication: take the file/directory that was clicked
+   * on ONE server and put it at the same absolute path on every OTHER
+   * ticked server. Files ride through the shared upload pipeline (so
+   * overwrite confirmation + auto-backup apply); directories are tarred
+   * on the source, shipped, and extracted at the same parent path (so
+   * the directory lands as a directory, merging like any other extract).
+   *
+   * The operator picks whether the copies keep the source's timestamps
+   * (replica semantics) or get the current time (deploy semantics) —
+   * the confirmation modal's two buttons.
    */
-  /** Mirror of the webview's DROP_MAX_BYTES; base64 inflates by 4/3. */
-  private static readonly DROP_MAX_BYTES_VALUE = 20 * 1024 * 1024;
-
-  private async handleUploadDropped(
-    uris: readonly string[],
-    files: readonly { name: string; base64: string }[]
+  private async handleSyncToSelected(
+    sourceServer: string,
+    remotePath: string,
+    isDir: boolean,
+    mode: 'replica' | 'merge'
   ): Promise<void> {
-    const DROP_MAX_BYTES = SshFleetWebviewPanel.DROP_MAX_BYTES_VALUE;
-    const DROP_MAX_BASE64_CHARS = Math.ceil(DROP_MAX_BYTES / 3) * 4 + 1024;
-    const selected = this.ctx.selection.servers;
-    if (selected.length === 0) {
-      this.postLine('(drop upload — tick at least one server first)', 'warn');
+    const srcConn = this.ctx.registry.get(sourceServer);
+    if (!srcConn) {
+      this.postLine(`✗ ${sourceServer}: not connected`, 'error');
+      return;
+    }
+    const targetNames = this.ctx.selection.servers.filter(n => n !== sourceServer);
+    const targets = targetNames
+      .map(n => this.ctx.config.config.servers.find(s => s.name === n))
+      .filter((s): s is NonNullable<typeof s> => !!s);
+    if (targets.length === 0) {
+      this.postLine('(sync — tick at least one OTHER server to copy to)', 'warn');
+      return;
+    }
+    if (!this.enforceCap(targets.length, 'Sync')) return;
+    const gated = await gateAutoConnect(
+      targets, this.ctx.registry, this.ctx.config.config.settings.autoConnectOnRun
+    );
+    if (!gated) {
+      this.postLine('(sync cancelled — auto-connect declined)', 'warn');
+      return;
+    }
+    if (gated.length === 0) {
+      this.postLine('(sync — no connected target servers)', 'warn');
       return;
     }
 
-    const paths: string[] = [];
-    for (const u of uris) {
-      try {
-        const parsed = vscode.Uri.parse(u, true);
-        if (parsed.scheme === 'file') paths.push(parsed.fsPath);
-      } catch {
-        // not a parseable URI — skip silently, the drag likely carried
-        // extra non-file entries alongside real ones
-      }
-    }
+    const max = 8;
+    const names = gated.slice(0, max).map(s => s.name).join(', ')
+      + (gated.length > max ? ` … +${gated.length - max} more` : '');
+    const KEEP = 'Sync (keep timestamps)';
+    const NOW = 'Sync (timestamps = now)';
+    const replica = isDir && mode === 'replica';
+    const choice = await vscode.window.showWarningMessage(
+      `${replica ? 'Replicate' : 'Copy'} this ${isDir ? 'directory' : 'file'} to ${gated.length} server(s)?`,
+      {
+        modal: true,
+        detail:
+          `Source:\n${sourceServer}:${remotePath}\n\n` +
+          `Targets (${gated.length}) — same path on each:\n${names}\n\n` +
+          (isDir
+            ? (replica
+              ? 'The target directory becomes an EXACT copy: files that exist ' +
+                'there but not on the source are DELETED.\n\n'
+              : 'Same-named files in the target are replaced; anything else ' +
+                'already there is left in place.\n\n')
+            : '') +
+          (this.ctx.config.config.safety.autoBackup.enabled
+            && this.ctx.config.config.safety.autoBackup.commands.includes('upload')
+            ? 'Existing content is backed up first.'
+            : 'Auto-backup will NOT run for this — replaced content is not recoverable.')
+      },
+      KEEP,
+      NOW
+    );
+    if (!choice) return;
+    const keepTimestamps = choice === KEEP;
 
-    // Re-check the drop size here, not just in the webview: the client
-    // cap is a UX nicety, this one bounds extension-host memory even if
-    // the message arrives without having passed through our own JS.
-    const totalBase64 = files.reduce((n, f) => n + f.base64.length, 0);
-    if (totalBase64 > DROP_MAX_BASE64_CHARS) {
-      this.postLine(
-        `(drop upload — payload exceeds ${DROP_MAX_BYTES / 1024 / 1024} MB; use the 📎 Files button or the Servers tree)`,
-        'warn'
-      );
-      return;
-    }
-
-    let tmpDir: string | undefined;
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ssh-fleet-sync-'));
     try {
-      if (files.length > 0) {
-        tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ssh-fleet-drop-'));
-        for (const f of files) {
-          // basename() — a hostile/odd drag must not escape the temp dir.
-          const local = path.join(tmpDir, path.basename(f.name || 'upload'));
-          await fs.writeFile(local, Buffer.from(f.base64, 'base64'));
-          paths.push(local);
+      if (!isDir) {
+        const st = await srcConn.sftp.stat(remotePath);
+        if (!await this.guardFileOpen(sourceServer, remotePath, st.size, 'download')) return;
+        const local = path.join(tmpDir, path.basename(remotePath) || 'sync');
+        await fs.writeFile(local, await srcConn.sftp.readFile(remotePath));
+        this.ctx.output.header(
+          `▶ Sync ${sourceServer}:${remotePath} → ${gated.length} server(s)`
+        );
+        const res = await uploadToServers({
+          servers: gated,
+          paths: [local],
+          dest: remotePath,
+          exec: false,
+          config: this.ctx.config.config,
+          registry: this.ctx.registry,
+          output: this.ctx.output,
+          note: (text, kind) => this.postLine(text, kind),
+          ...(keepTimestamps ? { preserveMtimeMs: st.mtime } : {})
+        });
+        if (res) {
+          this.ctx.output.header(
+            `■ Sync done: ${res.ok} succeeded${res.failed ? `, ${res.failed} failed` : ''}`
+          );
         }
-      }
-      if (paths.length === 0) {
-        this.postLine('(drop upload — nothing usable in the drop)', 'warn');
         return;
       }
-      // ALWAYS confirm the destination (see promptUploadDest) — with the
-      // common cwd pre-filled when it's established, or an explicit
-      // "type the destination" prompt when it isn't (server just
-      // ticked / not yet connected / directories differ).
-      const dest = await promptUploadDest({
-        fileCount: paths.length,
-        serverNames: selected,
-        commonCwd: this.ctx.cwd.commonCwd(selected)
-      });
-      if (!dest) {
-        this.postLine('(drop upload cancelled)', 'warn');
+
+      // Directory: pack on the source, ship the archive to each target's
+      // parent directory, then extract there so the tree lands at the
+      // identical absolute path.
+      const base = path.posix.basename(remotePath.replace(/\/+$/, ''));
+      const parent = path.posix.dirname(remotePath.replace(/\/+$/, '')) || '/';
+      const stagingDir = this.ctx.config.config.settings.remoteTempDir.replace(/\/+$/, '') || '/tmp';
+      const archiveName = `_ssh-fleet-sync_${stagingToken()}_${base}.tar.gz`;
+      let srcArchive = `${stagingDir}/${archiveName}`;
+      this.ctx.output.header(
+        `▶ Sync ${sourceServer}:${remotePath}/ → ${gated.length} server(s)`
+      );
+      // Resolve the staging dir ON THE SERVER, falling back to $HOME when
+      // settings.remoteTempDir can't be created there (a path that works
+      // on one host — say /home/deploy/... — is often not writable by the
+      // login user on another). The command echoes the directory it
+      // actually used so we know where the archive landed.
+      const q = shellQuoteForRemote;
+      const usedDir = await resolveRemoteStagingDir(srcConn, stagingDir, (used, wanted) =>
+        this.ctx.output.line(
+          sourceServer,
+          `⚠ settings.remoteTempDir (${wanted}) is not writable here — staged in ${used} instead`
+        )
+      );
+      srcArchive = `${usedDir}/${archiveName}`;
+      const packed = await runRemoteCommand(
+        srcConn,
+        `tar -czf ${q(srcArchive)} -C ${q(parent)} -- ${q(base)}`,
+        { timeoutMs: 300_000 }
+      );
+      if (packed.exitCode !== 0) {
+        this.postLine(
+          `✗ sync — packing ${remotePath} on ${sourceServer} failed: ${packed.stderr.trim() || packed.stdout.trim()}`,
+          'error'
+        );
         return;
       }
-      // Trailing slash forces directory semantics — dest is a dir.
-      await this.handleUploadAdhoc(paths, dest.replace(/\/+$/, '') + '/', false);
+      try {
+        const aStat = await srcConn.sftp.stat(srcArchive);
+        if (!await this.guardFileOpen(sourceServer, srcArchive, aStat.size, 'download')) return;
+        const localArchive = path.join(tmpDir, archiveName);
+        await fs.writeFile(localArchive, await srcConn.sftp.readFile(srcArchive));
+
+        const res = await uploadToServers({
+          servers: gated,
+          paths: [localArchive],
+          dest: parent.replace(/\/+$/, '') + '/',
+          exec: false,
+          config: this.ctx.config.config,
+          registry: this.ctx.registry,
+          output: this.ctx.output,
+          note: (text, kind) => this.postLine(text, kind)
+        });
+        if (!res || res.ok === 0) return;
+
+        if (!replica) {
+          // Merge mode: unpack straight over the target — same-named
+          // files replaced, everything else there survives. Shares the
+          // drop-upload helpers so the backup + reporting rules match.
+          await extractArchivesOnServers({
+            servers: gated,
+            destDir: parent,
+            archiveNames: [archiveName],
+            config: this.ctx.config.config,
+            registry: this.ctx.registry,
+            output: this.ctx.output,
+            setMtimeToNow: !keepTimestamps
+          });
+          this.ctx.output.header(`■ Copy done: ${remotePath} → ${gated.length} server(s)`);
+          return;
+        }
+
+        // EXACT replica, not a merge: unpack into a staging dir beside
+        // the target, then swap it in. Files that exist on the target
+        // but not on the source disappear — which a plain `tar -x` over
+        // the live directory could never do. Staging lives in the SAME
+        // parent so the final `mv` is a same-filesystem rename: the
+        // directory is either the old one or the new one, never a
+        // half-extracted mixture.
+        const staging = `${parent.replace(/\/+$/, '')}/.ssh-fleet-sync-${stagingToken()}`;
+        // One stamp across the fan-out — see uploadToServers.
+        const syncBackupStamp = utcStamp();
+        const remoteArchive = `${parent.replace(/\/+$/, '')}/${archiveName}`;
+        const tarFlags = keepTimestamps ? '-xzf' : '-xzmf';
+        await Promise.all(gated.map(async server => {
+          const conn = this.ctx.registry.get(server.name);
+          if (!conn) return;
+          try {
+            const backupCmd = buildSftpBackupCommand(
+              remotePath, this.ctx.config.config.safety.autoBackup, syncBackupStamp
+            );
+            if (backupCmd) {
+              const b = await runRemoteCommand(conn, backupCmd, { timeoutMs: 300_000 });
+              if (b.exitCode !== 0) {
+                this.ctx.output.line(
+                  server.name,
+                  `✗ sync skipped — backup of ${remotePath} failed: ` +
+                  (b.stderr.trim() || b.stdout.trim() || `exit ${b.exitCode}`)
+                );
+                return;
+              }
+            }
+            const q = shellQuoteForRemote;
+            const cmd = [
+              `rm -rf ${q(staging)}`,
+              `mkdir -p ${q(staging)}`,
+              `tar ${tarFlags} ${q(remoteArchive)} -C ${q(staging)}`,
+              `rm -rf ${q(remotePath)}`,
+              `mv ${q(`${staging}/${base}`)} ${q(remotePath)}`,
+              `rm -rf ${q(staging)} ${q(remoteArchive)}`
+            ].join(' && ');
+            const r = await runRemoteCommand(conn, cmd, { timeoutMs: 300_000 });
+            this.ctx.output.line(server.name, r.exitCode === 0
+              ? `✓ replicated ${remotePath} (exact copy of ${sourceServer})`
+              : `✗ sync failed (exit ${r.exitCode}): ${r.stderr.trim() || r.stdout.trim()}`);
+          } catch (err) {
+            this.ctx.output.line(server.name, `✗ sync failed: ${(err as Error).message}`);
+          }
+        }));
+        this.ctx.output.header(`■ Sync done: ${remotePath} → ${gated.length} server(s)`);
+      } finally {
+        // Drop the staging archive on the SOURCE regardless of outcome.
+        try {
+          await runRemoteCommand(
+            srcConn, `rm -f ${shellQuoteForRemote(srcArchive)}`, { timeoutMs: 30_000 }
+          );
+        } catch { /* best-effort */ }
+      }
     } finally {
-      if (tmpDir) {
-        await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => { /* best-effort */ });
-      }
+      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => { /* best-effort */ });
     }
   }
 
@@ -1543,7 +1711,10 @@ export class SshFleetWebviewPanel {
   private async relocateToDownload(
     sourceLocalPath: string,
     server: string,
-    remotePath: string
+    remotePath: string,
+    /** Shared stamp for a fan-out download — pass the same value for
+     *  every server so one operation's files carry one identifier. */
+    batchStamp?: string
   ): Promise<string> {
     const downloadDir = this.ctx.workspace.downloadDir();
     if (!downloadDir) {
@@ -1552,8 +1723,10 @@ export class SshFleetWebviewPanel {
     const base = path.basename(remotePath);
     const parsed = path.parse(base);
     const safeServer = server.replace(/[/\\]/g, '_');
-    const ts = new Date().toISOString().slice(0, 19).replace('T', '_').replace(/:/g, '-');
-    const finalName = `${parsed.name}_${safeServer}_${ts}${parsed.ext}`;
+    // Stamp comes from the CALLER so one multi-server download names
+    // every file identically (see utcStampSeconds' rationale); falls
+    // back to a fresh one for single-server use.
+    const finalName = `${parsed.name}_${safeServer}_${batchStamp ?? utcStamp()}${parsed.ext}`;
     const finalPath = path.join(downloadDir, finalName);
     await fs.mkdir(downloadDir, { recursive: true });
     // EXDEV fallback: workspace + mirror staging may sit on different
@@ -1563,7 +1736,12 @@ export class SshFleetWebviewPanel {
       await fs.rename(sourceLocalPath, finalPath);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'EXDEV') {
+        // rename() carries timestamps across; copyFile() does not, so
+        // restore them explicitly — the downloaded file should keep the
+        // remote file's mtime on both branches.
+        const srcStat = await fs.stat(sourceLocalPath);
         await fs.copyFile(sourceLocalPath, finalPath);
+        await fs.utimes(finalPath, srcStat.atime, srcStat.mtime).catch(() => { /* nicety */ });
         await fs.unlink(sourceLocalPath);
       } else {
         throw err;
@@ -1629,8 +1807,18 @@ export class SshFleetWebviewPanel {
     }
     const ext = useZip ? 'zip' : 'tar.gz';
     const baseName = remoteDir === '/' ? 'root' : path.basename(remoteDir);
-    const stagingName = `_ssh-fleet_${Date.now()}_${baseName}.${ext}`;
-    const tmpDir = this.ctx.config.config.settings.remoteTempDir.replace(/\/+$/, '') || '/';
+    const stagingName = `_ssh-fleet_${stagingToken()}_${baseName}.${ext}`;
+    const configuredTmp = this.ctx.config.config.settings.remoteTempDir.replace(/\/+$/, '') || '/';
+    // Resolve the staging dir on the SERVER: settings.remoteTempDir may
+    // not be creatable by this login user (a path under someone else's
+    // home is the classic case), in which case $HOME always is. Probing
+    // once here keeps the archive command itself simple.
+    const tmpDir = await resolveRemoteStagingDir(conn, configuredTmp, (used, wanted) =>
+      this.ctx.output.line(
+        server,
+        `⚠ settings.remoteTempDir (${wanted}) is not writable here — staged in ${used} instead`
+      )
+    );
     const remoteTar = `${tmpDir}/${stagingName}`;
     try {
       await vscode.window.withProgress(
@@ -1640,14 +1828,13 @@ export class SshFleetWebviewPanel {
           const base = remoteDir === '/' ? '/' : remoteDir.split('/').filter(Boolean).pop() ?? '.';
           // For zip we cd into parent so paths inside the archive are relative;
           // tar has -C flag for the same effect. Both produce relative paths.
-          // mkdir -p first: a custom settings.remoteTempDir may not exist
-          // on this server yet (harmless no-op for /tmp).
           // `--` ends option parsing before the positional operand: a
           // directory named e.g. `--use-compress-program=…` must never
           // reach tar/zip as a flag (argv-injection → remote exec).
+          // tmpDir was already resolved (and created) above.
           const cmd = useZip
-            ? `mkdir -p ${shellQuoteForRemote(tmpDir)} && cd ${shellQuoteForRemote(parent)} && zip -qr ${shellQuoteForRemote(remoteTar)} -- ${shellQuoteForRemote(base)}`
-            : `mkdir -p ${shellQuoteForRemote(tmpDir)} && tar -czf ${shellQuoteForRemote(remoteTar)} -C ${shellQuoteForRemote(parent)} -- ${shellQuoteForRemote(base)}`;
+            ? `cd ${shellQuoteForRemote(parent)} && zip -qr ${shellQuoteForRemote(remoteTar)} -- ${shellQuoteForRemote(base)}`
+            : `tar -czf ${shellQuoteForRemote(remoteTar)} -C ${shellQuoteForRemote(parent)} -- ${shellQuoteForRemote(base)}`;
           // Background poll: every 3s, stat the staging archive and post
           // its current size into the progress UI. Lets the operator see
           // "8.2 MB" growing while a big tar runs, vs. a frozen-looking
@@ -1701,12 +1888,11 @@ export class SshFleetWebviewPanel {
           // they're not push/pull targets) and live in a dedicated download
           // dir so multi-server runs land in one place. Server name is in
           // the filename so two archives of the same path don't collide.
-          const ts = new Date().toISOString().slice(0, 19).replace('T', '_').replace(/:/g, '-');
           const downloadDir = this.ctx.workspace.downloadDir();
           if (!downloadDir) {
             throw new Error('workspace root not set — cannot resolve download directory');
           }
-          const finalLocalPath = path.join(downloadDir, `${baseName}_${server}_${ts}.${ext}`);
+          const finalLocalPath = path.join(downloadDir, `${baseName}_${server}_${utcStamp()}.${ext}`);
           await fs.mkdir(downloadDir, { recursive: true });
           await fs.rename(entry.localPath, finalLocalPath);
           await this.ctx.mirror.untrack(entry.localPath);
@@ -1814,6 +2000,9 @@ export class SshFleetWebviewPanel {
     // automatically; for high-fanout cases this can get visually busy but
     // an idle-looking click is worse). allSettled so one server's failure
     // doesn't block the rest.
+    // One stamp for the whole fan-out: the N copies of this file are one
+    // operation and should be greppable as such.
+    const batchStamp = utcStamp();
     const results = await Promise.allSettled(
       selected.map(async server => {
         const preStat = await this.ctx.registry.get(server)?.sftp.stat(remotePath);
@@ -1824,7 +2013,7 @@ export class SshFleetWebviewPanel {
             onProgress: makeProgressForwarder(progress, total)
           })
         );
-        return this.relocateToDownload(entry.localPath, server, remotePath);
+        return this.relocateToDownload(entry.localPath, server, remotePath, batchStamp);
       })
     );
     let okCount = 0;
@@ -1925,8 +2114,11 @@ export class SshFleetWebviewPanel {
     return `${dest}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
   }
 
-  /** "Backup" ctx-menu item: cp -p the file next to itself with a
-   *  .bakYYYYMMDD suffix. Non-destructive, so no confirmation modal. */
+  /** "Backup" ctx-menu item: copy the file OR directory next to itself
+   *  with a .bakYYYYMMDD suffix. `cp -a` (not `-p`) so directories are
+   *  copied recursively — `-p` alone errors with "omitting directory" —
+   *  and permissions/timestamps/symlinks survive either way.
+   *  Non-destructive, so no confirmation modal. */
   private async handleBackup(server: string, remotePath: string): Promise<void> {
     const conn = this.ctx.registry.get(server);
     if (!conn) {
@@ -1934,7 +2126,7 @@ export class SshFleetWebviewPanel {
       return;
     }
     const dest = await this.backupDestFor(conn, remotePath);
-    const cmd = `cp -p ${shellQuoteForRemote(remotePath)} ${shellQuoteForRemote(dest)}`;
+    const cmd = `cp -a ${shellQuoteForRemote(remotePath)} ${shellQuoteForRemote(dest)}`;
     const r = await runRemoteCommand(conn, cmd, { timeoutMs: 120_000 });
     if (r.exitCode === 0) {
       this.ctx.output.line(server, `✓ backed up ${remotePath} -> ${dest}`);
@@ -1959,7 +2151,7 @@ export class SshFleetWebviewPanel {
         const dest = await this.backupDestFor(conn, remotePath);
         const r = await runRemoteCommand(
           conn,
-          `cp -p ${shellQuoteForRemote(remotePath)} ${shellQuoteForRemote(dest)}`,
+          `cp -a ${shellQuoteForRemote(remotePath)} ${shellQuoteForRemote(dest)}`,
           { timeoutMs: 120_000 }
         );
         if (r.exitCode !== 0) {
@@ -1980,6 +2172,70 @@ export class SshFleetWebviewPanel {
       }
     }
     this.ctx.output.header(`■ Backup ${remotePath} — ${okCount}/${selected.length} succeeded`);
+  }
+
+  /**
+   * Archive a file or directory into `safety.autoBackup.backupDir`,
+   * mirroring its original path (`<backupDir>/opt/app/config.yml.<ts>`)
+   * — the same layout the automatic backups use, so both kinds sit side
+   * by side and restore the same way. Works whether or not auto-backup
+   * is switched on: this one was explicitly asked for. Non-destructive,
+   * hence no confirmation; `many` fans out to every ticked server.
+   */
+  private async handleBackupToDir(
+    server: string,
+    remotePath: string,
+    many: boolean
+  ): Promise<void> {
+    const backupDir = this.ctx.config.config.safety.autoBackup?.backupDir;
+    if (!backupDir) {
+      // No invented default: the operator has to say where backups go.
+      this.postLine(
+        '(backup — no backup directory configured; add safety.autoBackup.backupDir to your config)',
+        'warn'
+      );
+      return;
+    }
+    const targets = many ? this.ctx.selection.servers : [server];
+    if (targets.length === 0) {
+      this.postLine('(backup — no servers selected)', 'warn');
+      return;
+    }
+    if (many && !this.enforceCap(targets.length, 'Backup')) return;
+    // One stamp for every target so the copies of this one action are
+    // named identically across the fleet.
+    const cmd = buildExplicitBackupCommand(remotePath, backupDir, utcStamp());
+    let ok = 0;
+    await Promise.all(targets.map(async name => {
+      const conn = this.ctx.registry.get(name);
+      if (!conn) {
+        this.ctx.output.line(name, '✗ backup skipped — not connected');
+        return;
+      }
+      try {
+        // Generous timeout: this may be `cp -a` of a large tree.
+        const r = await runRemoteCommand(conn, cmd, { timeoutMs: 300_000 });
+        if (r.exitCode === 0) {
+          ok++;
+          this.ctx.output.line(name, `✓ backed up ${remotePath} -> ${r.stdout.trim() || backupDir}`);
+        } else {
+          const why = r.stderr.trim() || r.stdout.trim();
+          // Deliberately NO fallback to another directory: backupDir is
+          // an operator decision, and quietly stashing copies somewhere
+          // else would leave them looking for backups in the wrong
+          // place. Fail loudly, and name the setting to change.
+          const hint = /permission denied|read-only|cannot create/i.test(why)
+            ? ` — set safety.autoBackup.backupDir to a directory ${name}'s SSH user can write`
+            : '';
+          this.ctx.output.line(name, `✗ backup failed (exit ${r.exitCode}): ${why}${hint}`);
+        }
+      } catch (err) {
+        this.ctx.output.line(name, `✗ backup failed: ${(err as Error).message}`);
+      }
+    }));
+    if (many) {
+      this.ctx.output.header(`■ Backup to ${backupDir} — ${ok}/${targets.length} succeeded`);
+    }
   }
 
   private async handleDelete(server: string, remotePath: string, isDir: boolean): Promise<void> {

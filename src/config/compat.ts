@@ -274,11 +274,22 @@ function normalizeAutoBackup(input: unknown): Dict | undefined {
     return undefined;
   }
   const b = input;
-  return {
-    enabled: !!b.enabled,
-    backupDir: pickFirst(b.backupDir, b.backup_dir) ?? '/opt/backup',
-    commands: Array.isArray(b.commands) ? b.commands : ['rm', 'mv', 'cp', '>', 'sed']
-  };
+  const out: Dict = { enabled: !!b.enabled };
+  // NO invented backupDir: the schema deliberately has no default so an
+  // operator who never configured a location gets told, not silently
+  // pointed at /opt/backup (which they usually can't write anyway).
+  const dir = pickFirst(b.backupDir, b.backup_dir);
+  // Blank/whitespace reads as "left unfilled", not as a path.
+  if (typeof dir === 'string' && dir.trim()) {
+    out.backupDir = dir.trim();
+  }
+  // Commands likewise fall through to the schema default rather than
+  // being frozen here — otherwise adding a verb to the default list
+  // (as 'upload' was) silently skips configs that came through compat.
+  if (Array.isArray(b.commands)) {
+    out.commands = b.commands;
+  }
+  return out;
 }
 
 function normalizeDestCheck(input: unknown): Dict | undefined {

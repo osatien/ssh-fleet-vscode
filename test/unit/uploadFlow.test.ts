@@ -5,52 +5,78 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
-import { promptUploadDest } from '../../src/features/upload.js';
+import { promptUploadDest, packFolderArgs } from '../../src/features/upload.js';
 
 const execFileP = promisify(execFile);
 const inputBox = vi.mocked(vscode.window.showInputBox);
+const infoModal = vi.mocked(vscode.window.showInformationMessage);
 
 beforeEach(() => {
   inputBox.mockReset();
   inputBox.mockResolvedValue(undefined);
+  infoModal.mockReset();
+  infoModal.mockResolvedValue(undefined);
 });
 
-describe('promptUploadDest', () => {
-  it('lists the target server names in the prompt', async () => {
-    await promptUploadDest({ fileCount: 2, serverNames: ['app1', 'app2', 'db-01'], commonCwd: '/opt/app' });
-    const opts = inputBox.mock.calls[0][0]!;
-    expect(opts.prompt).toContain('app1, app2, db-01');
-    expect(opts.title).toContain('3 server(s)');
+describe('promptUploadDest — known destination (one-click confirm)', () => {
+  it('confirms via a modal naming the destination and servers, no typing', async () => {
+    infoModal.mockResolvedValueOnce('Upload' as never);
+    const dest = await promptUploadDest({
+      fileCount: 2, serverNames: ['app1', 'app2', 'db-01'], commonCwd: '/opt/app'
+    });
+    expect(dest).toBe('/opt/app/');
+    const [message, options] = infoModal.mock.calls[0];
+    expect(message).toContain('2 file(s)');
+    const detail = (options as { detail: string }).detail;
+    // Destination gets its own line so it reads as a path, not prose.
+    expect(detail).toContain('Destination:\n/opt/app/');
+    expect(detail).toContain('app1, app2, db-01');
+    expect((options as { modal: boolean }).modal).toBe(true);
+    expect(inputBox).not.toHaveBeenCalled();
   });
 
   it('truncates the server list past 8 names', async () => {
+    infoModal.mockResolvedValueOnce('Upload' as never);
     const names = Array.from({ length: 12 }, (_, i) => `s${i + 1}`);
     await promptUploadDest({ fileCount: 1, serverNames: names, commonCwd: '/x' });
-    const opts = inputBox.mock.calls[0][0]!;
-    expect(opts.prompt).toContain('s8');
-    expect(opts.prompt).not.toContain('s9,');
-    expect(opts.prompt).toContain('+4 more');
+    const detail = (infoModal.mock.calls[0][1] as { detail: string }).detail;
+    expect(detail).toContain('s8');
+    expect(detail).not.toContain('s9,');
+    expect(detail).toContain('+4 more');
   });
 
-  it('pre-fills the common cwd with a trailing slash', async () => {
-    await promptUploadDest({ fileCount: 1, serverNames: ['a'], commonCwd: '/opt/app' });
+  it('cancels when the modal is dismissed', async () => {
+    expect(await promptUploadDest({ fileCount: 1, serverNames: ['a'], commonCwd: '/x' })).toBeUndefined();
+    expect(inputBox).not.toHaveBeenCalled();
+  });
+
+  it('"Change destination…" falls through to the input box, pre-filled', async () => {
+    infoModal.mockResolvedValueOnce('Change destination…' as never);
+    inputBox.mockResolvedValueOnce('  /srv/other  ');
+    const dest = await promptUploadDest({ fileCount: 1, serverNames: ['a'], commonCwd: '/opt/app' });
+    expect(dest).toBe('/srv/other');
     expect(inputBox.mock.calls[0][0]!.value).toBe('/opt/app/');
   });
+});
 
-  it('warns explicitly when no cwd is established', async () => {
+describe('promptUploadDest — unknown destination (must type)', () => {
+  it('skips the modal and warns that the cwd is not established', async () => {
     await promptUploadDest({ fileCount: 1, serverNames: ['a'], commonCwd: undefined });
+    expect(infoModal).not.toHaveBeenCalled();
     const opts = inputBox.mock.calls[0][0]!;
     expect(opts.prompt).toContain('NOT established');
     expect(opts.value).toBe('/');
   });
 
-  it('returns undefined when the operator cancels (Esc)', async () => {
-    expect(await promptUploadDest({ fileCount: 1, serverNames: ['a'], commonCwd: '/x' })).toBeUndefined();
+  it('returns the trimmed destination and lists servers', async () => {
+    inputBox.mockResolvedValueOnce('  /opt/dest  ');
+    const dest = await promptUploadDest({ fileCount: 1, serverNames: ['a', 'b'], commonCwd: undefined });
+    expect(dest).toBe('/opt/dest');
+    expect(inputBox.mock.calls[0][0]!.prompt).toContain('a, b');
   });
 
-  it('returns the trimmed destination on confirm', async () => {
-    inputBox.mockResolvedValueOnce('  /opt/dest  ');
-    expect(await promptUploadDest({ fileCount: 1, serverNames: ['a'], commonCwd: '/x' })).toBe('/opt/dest');
+  it('cancels on Esc', async () => {
+    expect(await promptUploadDest({ fileCount: 1, serverNames: ['a'], commonCwd: undefined })).toBeUndefined();
   });
 });
 
@@ -71,8 +97,11 @@ describe('folder pack/extract round-trip (mirrors treeDropUploadFlow)', () => {
     }
   }
 
+  /** Uses the SHIPPED argv/env builder so a change to the real packing
+   *  command is caught here rather than on someone's fleet. */
   async function pack(parent: string, base: string, archive: string): Promise<void> {
-    await execFileP('tar', ['-czf', archive, '-C', parent, '--', base]);
+    const { args, env } = packFolderArgs(archive, parent, base);
+    await execFileP('tar', args, { env });
   }
   async function extract(archive: string, dest: string): Promise<void> {
     await execFileP('tar', ['-xzf', archive, '-C', dest]);
@@ -114,6 +143,24 @@ describe('folder pack/extract round-trip (mirrors treeDropUploadFlow)', () => {
         expect(await fs.readFile(path.join(dest, name, 'f.txt'), 'utf-8')).toBe(name);
         await fs.rm(archive);
       }
+    }));
+
+  it('excludes .DS_Store and ._* AppleDouble junk from the archive', () =>
+    withTmp(async dir => {
+      const src = path.join(dir, 'demo');
+      await fs.mkdir(path.join(src, 'sub'), { recursive: true });
+      await fs.writeFile(path.join(src, 'a.txt'), 'hello');
+      await fs.writeFile(path.join(src, '.DS_Store'), 'finder junk');
+      await fs.writeFile(path.join(src, '._a.txt'), 'appledouble');
+      await fs.writeFile(path.join(src, 'sub', '.DS_Store'), 'nested junk');
+
+      const archive = path.join(dir, 'demo.tar.gz');
+      await pack(dir, 'demo', archive);
+      const listing = (await execFileP('tar', ['-tzf', archive])).stdout;
+
+      expect(listing).toContain('demo/a.txt');
+      expect(listing).not.toContain('.DS_Store');
+      expect(listing).not.toContain('._');
     }));
 
   it('re-extracting merges: overwrites same-named files, keeps extras', () =>

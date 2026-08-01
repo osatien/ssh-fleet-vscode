@@ -721,12 +721,71 @@ header h1 {
   color: var(--vscode-menu-selectionForeground, var(--vscode-list-activeSelectionForeground));
   outline: none;
 }
+/* Full-window drop target shown while a file drag hovers the panel.
+   pointer-events: none — the overlay is purely visual; drag/drop events
+   keep flowing to the window handlers underneath (an overlay that eats
+   events would also fire spurious dragleave flicker). */
+.drop-overlay {
+  position: fixed;
+  inset: 8px;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 24px;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--vscode-textLink-foreground);
+  background: color-mix(in srgb, var(--vscode-editor-background) 82%, var(--vscode-textLink-foreground));
+  border: 2px dashed var(--vscode-textLink-foreground);
+  border-radius: 8px;
+  pointer-events: none;
+}
+.drop-overlay.hidden { display: none; }
+
+/* Danger zone — destructive items are fenced at the menu bottom with a
+   red group header, bold red text and a permanent red-tinted background,
+   so they cannot be mistaken for a neighbouring safe item even at a
+   glance. Fixed rgba red for the tint: theme background variables can't
+   take alpha, and this red reads correctly on light and dark themes. */
+.ctx-menu .ctx-group.danger-zone {
+  color: var(--vscode-errorForeground, #f14c4c);
+  font-weight: 700;
+  opacity: 1;
+}
 .ctx-menu .ctx-item.danger {
   color: var(--vscode-errorForeground, #f14c4c);
+  font-weight: 600;
+  background: rgba(220, 38, 38, 0.10);
 }
-.ctx-menu .ctx-item.danger:hover {
-  background: var(--vscode-inputValidation-errorBackground, var(--vscode-list-hoverBackground));
-  color: var(--vscode-errorForeground, #f14c4c);
+.ctx-menu .ctx-item.danger:hover,
+.ctx-menu .ctx-item.danger:focus {
+  background: var(--vscode-errorForeground, #f14c4c);
+  color: #ffffff;
+}
+/* Hovering any danger item puts the WHOLE menu in alert state: red
+   border with a slow breathing glow (~1Hz — deliberately far below
+   WCAG's 3-flashes-per-second photosensitivity threshold; this must
+   read as designed warning, not strobe). :has() is fine here — the
+   webview runs VSCode's bundled Chromium (105+). */
+.ctx-menu:has(.ctx-item.danger:hover),
+.ctx-menu:has(.ctx-item.danger:focus) {
+  border-color: var(--vscode-errorForeground, #f14c4c);
+  animation: ctx-danger-pulse 1.1s ease-in-out infinite;
+}
+@keyframes ctx-danger-pulse {
+  0%, 100% {
+    box-shadow:
+      0 0 0 1px var(--vscode-errorForeground, #f14c4c),
+      0 4px 12px rgba(0, 0, 0, 0.3);
+  }
+  50% {
+    box-shadow:
+      0 0 0 3px rgba(220, 38, 38, 0.85),
+      0 0 14px 3px rgba(220, 38, 38, 0.45),
+      0 4px 12px rgba(0, 0, 0, 0.3);
+  }
 }
 .ctx-menu .ctx-item.disabled,
 .ctx-menu .ctx-item:disabled {

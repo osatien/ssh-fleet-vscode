@@ -66,7 +66,7 @@ The published VSIX works on macOS / Linux / Windows from the same artifact — n
 | **File upload** | Right-click any local file in the Explorer → **Upload Local File to Server…**. Tracks the upload in the mirror manifest so subsequent push/pull/diff work. |
 | **Auto-reconnect** | TCP drops trigger 1s → 30s exponential-backoff reconnect (6 attempts). Explicit disconnect is honored. |
 | **Aliases** | YAML-defined aliases (`ll: "ls -ltrah"`) auto-installed in every shell on connect. |
-| **Auto-backup** | When the user types a destructive command (`rm`, `mv`, `cp`, `sed -i`, `> /path/file`), the extension wraps it with a best-effort `cp -a $TARGET $BACKUP_DIR/$(date)_<name>` prefix. Wildcards skipped with a warning. |
+| **Auto-backup** | When the user types a destructive command (`rm`, `mv`, `cp`, `sed -i`, `> /path/file`), the extension first copies the target to `$BACKUP_DIR/<original path>.<timestamp>` — the backup tree mirrors the real tree, so restore paths are obvious and same-named files never collide. Wildcards skipped with a warning. |
 | **Dest-check** | Before `cp` / `mv` / `tee` / `>` runs, the extension stats the destination path on every target server; if it already exists, a modal asks for explicit overwrite confirmation (skipped per-server when the path is missing). |
 | **Safety patterns** | Glob-pattern server tags (`*prod*` → label `PROD` color `#dc2626`). Renders as a colored emoji badge in the TreeView. Modal confirmation before any destructive command on a tagged server. |
 | **Bookmarks** | Saved remote paths, available via QuickPick to insert into the active SSH terminal. |

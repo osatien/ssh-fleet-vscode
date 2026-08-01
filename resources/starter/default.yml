@@ -147,7 +147,13 @@ safety:
     commands: [cp, mv, ">", tee, install, upload]
 
   # Auto-backup: before a destructive run, copy the existing target to
-  # <backupDir>/<ISO-timestamp>_<basename>. OFF by default because
+  # <backupDir>/<original path>.<ISO-timestamp> — the backup tree mirrors
+  # the real tree (e.g. /opt/app/config.yml is backed up as
+  # /opt/backup/opt/app/config.yml.2026-08-01T09-15-42-123Z), so
+  # same-named files from different directories never collide and the
+  # restore path is obvious. Directories are copied recursively (cp -a).
+  # Clean old backups with: find <backupDir> -mtime +30 -delete
+  # OFF by default because
   # backupDir has to actually exist on every remote (the SSH user must
   # be able to write there). To enable: set enabled to true AND make
   # sure the dir is writable on each host. Backup failure aborts the run.

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { wrapBackup } from '../../src/features/backup.js';
+import { wrapBackup, buildSftpBackupCommand } from '../../src/features/backup.js';
 import type { AutoBackupConfig } from '../../src/config/types.js';
 
 const ENABLED: AutoBackupConfig = {
@@ -31,6 +31,61 @@ describe('wrapBackup — passthrough cases', () => {
 
   it('returns original when target is /dev/null', () => {
     expect(wrapBackup('echo > /dev/null', ENABLED)).toBe('echo > /dev/null');
+  });
+});
+
+describe('mirror-path layout', () => {
+  it('absolute file mirrors under backupDir with timestamp suffix', () => {
+    const r = wrapBackup('rm /tmp/foo', ENABLED);
+    expect(r).toContain('mkdir -p /opt/backup/tmp');
+    expect(r).toContain('cp -a /tmp/foo /opt/backup/tmp/foo.$(date');
+  });
+
+  it('root-level file mirrors directly under backupDir', () => {
+    const r = wrapBackup('rm /foo', ENABLED);
+    expect(r).toContain('mkdir -p /opt/backup ');
+    expect(r).toContain('cp -a /foo /opt/backup/foo.$(date');
+  });
+
+  it('directory target (trailing slash) mirrors as a directory copy', () => {
+    const r = wrapBackup('rm -rf /opt/app/logs/', ENABLED);
+    expect(r).toContain('mkdir -p /opt/backup/opt/app');
+    expect(r).toContain('cp -a /opt/app/logs/ /opt/backup/opt/app/logs.$(date');
+  });
+
+  it('relative target resolves against remote $(pwd) at run time', () => {
+    const r = wrapBackup('cd /opt/app && rm foo.txt', ENABLED);
+    expect(r).toMatch(/^cd \/opt\/app\s*&&\s*if /);
+    expect(r).toContain('mkdir -p /opt/backup"$(pwd)"');
+    expect(r).toContain('cp -a foo.txt /opt/backup"$(pwd)"/foo.txt.$(date');
+  });
+
+  it('relative target in a subdir mirrors the subdir too', () => {
+    const r = wrapBackup('rm sub/foo.txt', ENABLED);
+    expect(r).toContain('mkdir -p /opt/backup"$(pwd)"/sub');
+    expect(r).toContain('cp -a sub/foo.txt /opt/backup"$(pwd)"/sub/foo.txt.$(date');
+  });
+
+  it('each of several targets gets its own mirror mkdir', () => {
+    const r = wrapBackup('rm /etc/a.conf /var/b.conf', ENABLED);
+    expect(r).toContain('mkdir -p /opt/backup/etc');
+    expect(r).toContain('mkdir -p /opt/backup/var');
+    expect(r).toContain('cp -a /etc/a.conf /opt/backup/etc/a.conf.$(date');
+    expect(r).toContain('cp -a /var/b.conf /opt/backup/var/b.conf.$(date');
+  });
+
+  it('sftp upload backup mirrors and quotes paths with spaces', () => {
+    const r = buildSftpBackupCommand('/opt/my app/f.yml', {
+      enabled: true, backupDir: '/opt/backup', commands: ['upload']
+    });
+    expect(r).toContain(`mkdir -p '/opt/backup/opt/my app'`);
+    expect(r).toContain(`cp -a '/opt/my app/f.yml' '/opt/backup/opt/my app/f.yml'.$(date`);
+  });
+
+  it('redirect overwrite mirrors the redirect target', () => {
+    const r = wrapBackup('echo hi > /opt/app/out.log', ENABLED);
+    expect(r).toContain('mkdir -p /opt/backup/opt/app');
+    expect(r).toContain('cp -a /opt/app/out.log /opt/backup/opt/app/out.log.$(date');
   });
 });
 

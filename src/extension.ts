@@ -20,6 +20,8 @@ import { KeepAwake } from './state/keepAwake.js';
 import { WorkdirStateStore } from './state/workdirState.js';
 import { ConnectionHistoryStore } from './state/connectionHistory.js';
 import { ServerTreeProvider } from './views/serverTreeProvider.js';
+import { ServerTreeDropController } from './views/serverTreeDnd.js';
+import { treeDropUploadFlow } from './features/upload.js';
 import { TaskTreeProvider } from './views/taskTreeProvider.js';
 import { ConfigsTreeProvider } from './views/configsTreeProvider.js';
 import { StatusBar } from './views/statusBar.js';
@@ -172,9 +174,24 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<void> {
     connectionHistory
   );
   ctx.subscriptions.push(serverTreeProvider);
+  // File drops onto the tree (privileged path — real fs paths, no size
+  // cap) feed the shared upload flow: gate → cap → dest confirm → upload.
+  const serverTreeDnd = new ServerTreeDropController(
+    () => config.config,
+    selection,
+    (servers, localPaths) => treeDropUploadFlow({
+      servers,
+      paths: localPaths,
+      config: config.config,
+      registry,
+      output,
+      cwd
+    })
+  );
   const serverTreeView = vscode.window.createTreeView<TreeNode>('ssh-fleet.servers', {
     treeDataProvider: serverTreeProvider,
     manageCheckboxStateManually: true,
+    dragAndDropController: serverTreeDnd,
     // Shift/ctrl multi-select: highlighted rows are passed as the second
     // argument to context-menu commands (e.g. Add to Group). Checkbox
     // clicks are NOT expanded to the highlight by VSCode — the provider's

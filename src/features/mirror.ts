@@ -46,7 +46,20 @@ function safeRemotePath(remotePath: string): string {
   // Replace null bytes / NUL — everything else is fine on posix and on
   // macOS APFS (Windows users will pay for ":" eventually but that's a
   // VSIX-publishing-day problem).
-  return remotePath.replace(/^\/+/, '').replace(/\0/g, '_');
+  //
+  // `..` segments are DROPPED, not just normalised: a remote path is
+  // attacker-influenced input (a hostile server can print a crafted
+  // name in `ls` output, and the operator only has to click it), and
+  // `path.join(root, server, '../../..../.bashrc')` would resolve
+  // outside the mirror dir — turning a download into an arbitrary
+  // local file overwrite. Dropping the segments keeps the download
+  // inside `<mirror>/<server>/` no matter what the remote says.
+  return remotePath
+    .replace(/^\/+/, '')
+    .replace(/\0/g, '_')
+    .split('/')
+    .filter(seg => seg !== '..' && seg !== '.')
+    .join('/');
 }
 
 export class MirrorStore implements vscode.Disposable {

@@ -107,9 +107,126 @@ document.addEventListener('DOMContentLoaded', () => {
   ctxMenu = document.getElementById('ctxMenu');
 
   bindUI();
+  bindFileDrop();
   renderTabBar();
   vscode.postMessage({ type: 'ready' });
 });
+
+// ---------- Drag-and-drop upload ----------
+//
+// Files dropped anywhere on the panel upload into the common cwd of the
+// selected servers (extension side reuses the ad-hoc upload pipeline, so
+// the overwrite confirmation and auto-backup apply). Two source shapes:
+//  - VSCode Explorer drags carry text/uri-list (file:// URIs) — sent as
+//    URIs, the extension reads from disk directly (no size concern).
+//  - OS file-manager drags carry only File objects (the sandboxed
+//    webview can't see their paths) — content is read here and sent
+//    base64; capped, because it rides the postMessage JSON channel.
+const DROP_MAX_BYTES = 20 * 1024 * 1024;
+let dropOverlay = null;
+let dragDepth = 0;
+
+function dragHasFiles(ev) {
+  const types = ev.dataTransfer ? Array.from(ev.dataTransfer.types) : [];
+  return types.includes('Files') || types.includes('text/uri-list');
+}
+
+function showDropOverlay() {
+  if (!dropOverlay) {
+    dropOverlay = document.createElement('div');
+    dropOverlay.className = 'drop-overlay';
+    document.body.appendChild(dropOverlay);
+  }
+  const n = state.selectedCount ?? 0;
+  dropOverlay.textContent =
+    n === 0 ? 'Tick at least one server to drop-upload'
+      : state.cwdMixed ? 'Selected servers are in different directories — cd to a common one first'
+        : `Drop to upload → ${state.cwdCommon ?? '~'} on ${n} server(s)`;
+  dropOverlay.classList.remove('hidden');
+}
+
+function hideDropOverlay() {
+  dragDepth = 0;
+  if (dropOverlay) dropOverlay.classList.add('hidden');
+}
+
+function bindFileDrop() {
+  window.addEventListener('dragenter', (ev) => {
+    if (!dragHasFiles(ev)) return;
+    ev.preventDefault();
+    dragDepth++;
+    showDropOverlay();
+  });
+  window.addEventListener('dragover', (ev) => {
+    if (!dragHasFiles(ev)) return;
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = 'copy';
+  });
+  window.addEventListener('dragleave', (ev) => {
+    if (!dragHasFiles(ev)) return;
+    dragDepth--;
+    if (dragDepth <= 0) hideDropOverlay();
+  });
+  window.addEventListener('drop', (ev) => {
+    if (!dragHasFiles(ev)) return;
+    ev.preventDefault();
+    hideDropOverlay();
+    void handleFileDrop(ev.dataTransfer);
+  });
+}
+
+async function handleFileDrop(dt) {
+  // Folder detection MUST run synchronously before any await —
+  // DataTransfer items are dead once the drop handler yields. Folders
+  // can't cross the webview channel (their File objects are unreadable
+  // here); the Servers-tree drop packs them into tar.gz automatically,
+  // so redirect there rather than half-uploading a mixed drop.
+  const entries = dt.items ? Array.from(dt.items) : [];
+  const hasFolder = entries.some(
+    (it) => typeof it.webkitGetAsEntry === 'function' && it.webkitGetAsEntry()?.isDirectory
+  );
+  if (hasFolder) {
+    vscode.postMessage({
+      type: 'notify',
+      level: 'warn',
+      text: 'Folders can\'t be uploaded from the panel — drop them onto the Servers tree instead (they are packed to .tar.gz automatically, with optional remote extraction).'
+    });
+    return;
+  }
+  const uriList = dt.getData('text/uri-list') || '';
+  const uris = uriList.split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter((s) => s && !s.startsWith('#') && s.startsWith('file:'));
+
+  const files = [];
+  if (uris.length === 0 && dt.files && dt.files.length > 0) {
+    let total = 0;
+    for (const f of dt.files) total += f.size;
+    if (total > DROP_MAX_BYTES) {
+      vscode.postMessage({
+        type: 'notify',
+        level: 'warn',
+        text: `Drop too large (${(total / 1024 / 1024).toFixed(1)} MB > 20 MB) — use the 📎 Files button for big uploads.`
+      });
+      return;
+    }
+    for (const f of dt.files) {
+      files.push({ name: f.name, base64: await readFileAsBase64(f) });
+    }
+  }
+  if (uris.length === 0 && files.length === 0) return;
+  vscode.postMessage({ type: 'uploadDropped', uris, files });
+}
+
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    // readAsDataURL yields "data:<mime>;base64,<payload>" — keep payload.
+    r.onload = () => resolve(String(r.result).split(',')[1] ?? '');
+    r.onerror = () => reject(r.error ?? new Error('file read failed'));
+    r.readAsDataURL(file);
+  });
+}
 
 window.addEventListener('message', (event) => {
   const msg = event.data;
@@ -397,6 +514,15 @@ function bindUI() {
   document.getElementById('btnRunCmd').onclick = sendCommand;
   cmdInput.addEventListener('keydown', onCmdKeydown);
   cmdInput.addEventListener('input', () => autoGrow(cmdInput));
+  // The ad-hoc unlock countdown is an IDLE timeout, not a hard deadline:
+  // any keystroke in the input while unlocked re-arms the full window,
+  // so the lock can never snap shut mid-composition. Only true
+  // inactivity (60s hands-off) re-locks. keydown rather than `input`
+  // because history recall (↑/↓) and Tab-completion change the value
+  // without firing an `input` event — they're activity all the same.
+  cmdInput.addEventListener('keydown', () => {
+    if (adhocUnlocked) resetAdhocCountdown();
+  });
 
   document.getElementById('btnToggleTs').onclick = () => {
     outputElem.classList.toggle('hide-ts');
@@ -1708,6 +1834,10 @@ function onOutputContextMenu(ev) {
   //   - "Navigate" group: cd / bookmark (cd is broadcast by design,
   //     bookmark is workspace-scoped)
   //   - Tab navigation at the bottom
+  // Destructive actions are collected separately and appended as the
+  // LAST section of the menu (below even the tab-switch items) — a
+  // fenced "danger zone" that can't sit adjacent to safe items.
+  const dangerItems = [];
   if (pathTarget && pathServer) {
     const selectedCount = state.selectedCount ?? 0;
     items.push({ kind: 'label', label: `${pathServer}:${pathTarget}` });
@@ -1729,13 +1859,6 @@ function onOutputContextMenu(ev) {
           : undefined,
         action: () => vscode.postMessage({ type: 'pathDownloadTar', server: pathServer, path: pathTarget })
       });
-      items.push({
-        label: 'Delete directory…',
-        danger: true,
-        action: () => {
-          vscode.postMessage({ type: 'pathDelete', server: pathServer, path: pathTarget, isDir: true });
-        }
-      });
       // ── On all selected (N) ── multi-server dir actions, gated on N>1.
       if (selectedCount > 1) {
         items.push({ kind: 'sep' });
@@ -1747,11 +1870,6 @@ function onOutputContextMenu(ev) {
             ? `Path too shallow (depth ${depth} < settings.archiveMinDepth ${minDepth})`
             : undefined,
           action: () => vscode.postMessage({ type: 'pathDownloadTarMany', path: pathTarget })
-        });
-        items.push({
-          label: 'Delete directory on all selected…',
-          danger: true,
-          action: () => vscode.postMessage({ type: 'pathDeleteMany', path: pathTarget, isDir: true })
         });
       }
       // ── Navigate ── cd is inherently broadcast to all selected
@@ -1780,6 +1898,22 @@ function onOutputContextMenu(ev) {
         label: 'Bookmark this directory',
         action: () => vscode.postMessage({ type: 'bookmarkAdd', path: pathTarget })
       });
+      // Scope is spelled out per delete item — in the danger zone they
+      // sit outside their "On {server}" / "On all selected" headers.
+      dangerItems.push({
+        label: `Delete directory on ${pathServer}…`,
+        danger: true,
+        action: () => {
+          vscode.postMessage({ type: 'pathDelete', server: pathServer, path: pathTarget, isDir: true });
+        }
+      });
+      if (selectedCount > 1) {
+        dangerItems.push({
+          label: `Delete directory on all selected (${selectedCount})…`,
+          danger: true,
+          action: () => vscode.postMessage({ type: 'pathDeleteMany', path: pathTarget, isDir: true })
+        });
+      }
     } else {
       // File or unknown — extension stat() picks file-open vs cd at runtime.
       // ── On {server} ──
@@ -1796,13 +1930,6 @@ function onOutputContextMenu(ev) {
       items.push({
         label: `Backup (copy + ${bakSuffixToday()})`,
         action: () => vscode.postMessage({ type: 'pathBackup', server: pathServer, path: pathTarget })
-      });
-      items.push({
-        label: 'Delete file…',
-        danger: true,
-        action: () => {
-          vscode.postMessage({ type: 'pathDelete', server: pathServer, path: pathTarget, isDir: false });
-        }
       });
       // ── On all selected (N) ── only when N > 1 to avoid clutter.
       // Extension owns the modal confirms for these — see :se /
@@ -1822,11 +1949,6 @@ function onOutputContextMenu(ev) {
           label: `Backup on all selected (copy + ${bakSuffixToday()})`,
           action: () => vscode.postMessage({ type: 'pathBackupMany', path: pathTarget })
         });
-        items.push({
-          label: 'Delete on all selected…',
-          danger: true,
-          action: () => vscode.postMessage({ type: 'pathDeleteMany', path: pathTarget, isDir: false })
-        });
       }
       // ── Navigate ──
       items.push({ kind: 'sep' });
@@ -1845,6 +1967,20 @@ function onOutputContextMenu(ev) {
         label: 'Bookmark containing directory',
         action: () => vscode.postMessage({ type: 'bookmarkAdd', path: fileParent })
       });
+      dangerItems.push({
+        label: `Delete file on ${pathServer}…`,
+        danger: true,
+        action: () => {
+          vscode.postMessage({ type: 'pathDelete', server: pathServer, path: pathTarget, isDir: false });
+        }
+      });
+      if (selectedCount > 1) {
+        dangerItems.push({
+          label: `Delete file on all selected (${selectedCount})…`,
+          danger: true,
+          action: () => vscode.postMessage({ type: 'pathDeleteMany', path: pathTarget, isDir: false })
+        });
+      }
     }
   }
   // Tab switch goes at the bottom — a low-frequency contextual nav.
@@ -1863,6 +1999,13 @@ function onOutputContextMenu(ev) {
         action: () => switchTab(tabId)
       });
     }
+  }
+
+  // Danger zone renders dead last, below everything including tab nav.
+  if (dangerItems.length > 0) {
+    items.push({ kind: 'sep' });
+    items.push({ kind: 'group', label: '⚠ Danger zone', danger: true });
+    items.push(...dangerItems);
   }
 
   showCtxMenu(ev.clientX, ev.clientY, items);
@@ -1894,7 +2037,7 @@ function showCtxMenu(x, y, items) {
       // selected"). Helps the operator see at a glance which actions
       // affect one host vs all of them.
       const g = document.createElement('div');
-      g.className = 'ctx-group';
+      g.className = 'ctx-group' + (it.danger ? ' danger-zone' : '');
       g.textContent = it.label;
       ctxMenu.appendChild(g);
     } else {

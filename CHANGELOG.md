@@ -3,6 +3,24 @@
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.9.0] — 2026-08-01
+
+### Added
+- Drag-and-drop upload: drop files onto the Console panel or the Servers tree to upload them to the ticked servers. A confirmation always names the target servers and the destination directory, and says so explicitly when the servers' current directory isn't established yet.
+- Dropping folders onto the Servers tree packs them as `.tar.gz` locally, uploads, and optionally extracts them on each server (folders land as folders, contents keep their names).
+- The 📎 file picker opens in `<workdir>/upload`, else `download`, else the workdir root.
+
+### Changed
+- Auto-backup now mirrors the original path — `/opt/app/config.yml` is backed up to `<backupDir>/opt/app/config.yml.<timestamp>` instead of a flat `<timestamp>_config.yml`, so same-named files from different directories no longer collide and the restore path is obvious.
+- Delete actions moved to a fenced "⚠ Danger zone" at the bottom of the output context menu, with red styling and a pulsing menu border on hover.
+- The ad-hoc unlock countdown is now an idle timeout — typing keeps it open instead of locking mid-command.
+- A server that can't be prepared (unreachable, bad destination) no longer cancels an upload for the other servers in the batch.
+
+### Fixed
+- Uploads from the panel now go through the same auto-connect confirmation as every other batch action, instead of silently connecting to ticked-but-disconnected servers.
+- Remote archive commands guard against directory names being parsed as `tar`/`zip` options.
+- Downloads can no longer be written outside the mirror directory when a remote path contains `..` segments.
+
 ## [0.8.0] — 2026-07-31
 
 ### Added

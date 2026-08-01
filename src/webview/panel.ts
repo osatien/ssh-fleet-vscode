@@ -1,5 +1,6 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
@@ -15,10 +16,10 @@ import type { OutputEvent } from '../output/channel.js';
 import * as YAML from 'yaml';
 import { runRemoteCommand } from '../ssh/runner.js';
 import type { SshConnection } from '../ssh/connection.js';
-import { classifySftpError, isSftpEnoent } from '../ssh/sftp.js';
 import { detectInteractive, detectShellBuiltinPitfall, detectStdinBlocking } from '../features/safety.js';
 import { gateAutoConnect } from '../features/autoConnect.js';
-import { wrapBackup, buildSftpBackupCommand } from '../features/backup.js';
+import { uploadToServers, promptUploadDest } from '../features/upload.js';
+import { wrapBackup } from '../features/backup.js';
 import { confirmDestCheck } from '../features/destCheck.js';
 import { detectModifying, globMatch } from '../features/safety.js';
 import { buildUri } from '../views/sshFileSystemProvider.js';
@@ -98,6 +99,9 @@ export class SshFleetWebviewPanel {
   private readonly subs: vscode.Disposable[] = [];
   /** Set while a broadcast is in flight; flipped to true on cancel. */
   private currentRun: { cancelled: boolean } | undefined;
+  /** Local paths the native file picker handed back this session. Only
+   *  these may be read for an `uploadAdhoc` message — see that handler. */
+  private readonly pickedUploadPaths = new Set<string>();
 
   /**
    * Postmessage batching — under high-volume streams (`tail -f`,
@@ -520,7 +524,24 @@ export class SshFleetWebviewPanel {
           return;
         }
         case 'uploadPickFiles': {
+          // Open the picker inside the workdir: <workdir>/upload when the
+          // operator keeps one, else download/, else the workdir root.
+          // Upload payloads usually live with the fleet workspace — the
+          // OS default (last-used dir or home) rarely is where they are.
+          let defaultUri: vscode.Uri | undefined;
+          const wsRoot = this.ctx.workspace.root;
+          if (wsRoot) {
+            for (const cand of [path.join(wsRoot, 'upload'), path.join(wsRoot, 'download'), wsRoot]) {
+              try {
+                if ((await fs.stat(cand)).isDirectory()) {
+                  defaultUri = vscode.Uri.file(cand);
+                  break;
+                }
+              } catch { /* not there — try the next candidate */ }
+            }
+          }
           const picked = await vscode.window.showOpenDialog({
+            ...(defaultUri ? { defaultUri } : {}),
             canSelectFiles: true,
             canSelectFolders: false,
             canSelectMany: true,
@@ -528,6 +549,12 @@ export class SshFleetWebviewPanel {
             title: 'Pick local file(s) to upload'
           });
           const list = picked ?? [];
+          // Remember what the native picker actually returned — the
+          // `uploadAdhoc` handler only accepts paths from this set, so a
+          // forged message can't turn the upload path into an arbitrary
+          // local-file read (the picker, not the webview, decides what
+          // the extension host is allowed to open).
+          for (const u of list) this.pickedUploadPaths.add(u.fsPath);
           this.postToWeb({
             type: 'uploadFilesPicked',
             paths: list.map(u => u.fsPath),
@@ -535,8 +562,20 @@ export class SshFleetWebviewPanel {
           });
           return;
         }
+        case 'uploadDropped': {
+          await this.handleUploadDropped(msg.uris, msg.files);
+          return;
+        }
         case 'uploadAdhoc': {
-          await this.handleUploadAdhoc(msg.paths, msg.dest, msg.exec);
+          const allowed = msg.paths.filter(p => this.pickedUploadPaths.has(p));
+          if (allowed.length !== msg.paths.length) {
+            this.postLine('(upload — ignoring file(s) that did not come from the file picker)', 'warn');
+          }
+          if (allowed.length === 0) {
+            this.postLine('(upload — pick file(s) via 📎 Files first)', 'warn');
+            return;
+          }
+          await this.handleUploadAdhoc(allowed, msg.dest, msg.exec);
           return;
         }
         case 'pathCopyContent': {
@@ -1239,6 +1278,90 @@ export class SshFleetWebviewPanel {
    * - Multi file: dest MUST end in `/` (validated client-side too).
    * - `exec === true` chmods every uploaded file to 0755 after writing.
    */
+  /**
+   * Drag-and-drop upload: files dropped anywhere on the panel land in
+   * the COMMON cwd of the selected servers. Two source shapes (see the
+   * `uploadDropped` message doc): file:// URIs are used as local paths
+   * directly; content-only drops are staged into a temp dir first so
+   * both shapes funnel into `handleUploadAdhoc` — which brings the
+   * dest-dir detection, overwrite confirmation (destCheck), auto-backup
+   * and per-server reporting for free.
+   */
+  /** Mirror of the webview's DROP_MAX_BYTES; base64 inflates by 4/3. */
+  private static readonly DROP_MAX_BYTES_VALUE = 20 * 1024 * 1024;
+
+  private async handleUploadDropped(
+    uris: readonly string[],
+    files: readonly { name: string; base64: string }[]
+  ): Promise<void> {
+    const DROP_MAX_BYTES = SshFleetWebviewPanel.DROP_MAX_BYTES_VALUE;
+    const DROP_MAX_BASE64_CHARS = Math.ceil(DROP_MAX_BYTES / 3) * 4 + 1024;
+    const selected = this.ctx.selection.servers;
+    if (selected.length === 0) {
+      this.postLine('(drop upload — tick at least one server first)', 'warn');
+      return;
+    }
+
+    const paths: string[] = [];
+    for (const u of uris) {
+      try {
+        const parsed = vscode.Uri.parse(u, true);
+        if (parsed.scheme === 'file') paths.push(parsed.fsPath);
+      } catch {
+        // not a parseable URI — skip silently, the drag likely carried
+        // extra non-file entries alongside real ones
+      }
+    }
+
+    // Re-check the drop size here, not just in the webview: the client
+    // cap is a UX nicety, this one bounds extension-host memory even if
+    // the message arrives without having passed through our own JS.
+    const totalBase64 = files.reduce((n, f) => n + f.base64.length, 0);
+    if (totalBase64 > DROP_MAX_BASE64_CHARS) {
+      this.postLine(
+        `(drop upload — payload exceeds ${DROP_MAX_BYTES / 1024 / 1024} MB; use the 📎 Files button or the Servers tree)`,
+        'warn'
+      );
+      return;
+    }
+
+    let tmpDir: string | undefined;
+    try {
+      if (files.length > 0) {
+        tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ssh-fleet-drop-'));
+        for (const f of files) {
+          // basename() — a hostile/odd drag must not escape the temp dir.
+          const local = path.join(tmpDir, path.basename(f.name || 'upload'));
+          await fs.writeFile(local, Buffer.from(f.base64, 'base64'));
+          paths.push(local);
+        }
+      }
+      if (paths.length === 0) {
+        this.postLine('(drop upload — nothing usable in the drop)', 'warn');
+        return;
+      }
+      // ALWAYS confirm the destination (see promptUploadDest) — with the
+      // common cwd pre-filled when it's established, or an explicit
+      // "type the destination" prompt when it isn't (server just
+      // ticked / not yet connected / directories differ).
+      const dest = await promptUploadDest({
+        fileCount: paths.length,
+        serverNames: selected,
+        commonCwd: this.ctx.cwd.commonCwd(selected)
+      });
+      if (!dest) {
+        this.postLine('(drop upload cancelled)', 'warn');
+        return;
+      }
+      // Trailing slash forces directory semantics — dest is a dir.
+      await this.handleUploadAdhoc(paths, dest.replace(/\/+$/, '') + '/', false);
+    } finally {
+      if (tmpDir) {
+        await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => { /* best-effort */ });
+      }
+    }
+  }
+
   private async handleUploadAdhoc(
     paths: readonly string[],
     dest: string,
@@ -1258,183 +1381,48 @@ export class SshFleetWebviewPanel {
       this.postLine(`(upload — destination "${dest}" must be absolute)`, 'warn');
       return;
     }
-    const multi = paths.length > 1;
-    // Multi-file dest validation deferred to Phase 1 stat — `/home/admin`
-    // (existing dir) is now accepted the same as `/home/admin/`. Phase 1
-    // will reject if dest doesn't actually resolve to a directory.
-
-    const servers = selected
+    const candidates = selected
       .map(n => this.ctx.config.config.servers.find(s => s.name === n))
       .filter((s): s is NonNullable<typeof s> => !!s);
 
-    const firstName = paths[0].split(/[\\/]/).pop() ?? 'upload';
-    const summary = multi
-      ? `📎 upload ${paths.length} files → ${dest} on ${servers.length} server(s)`
-      : `📎 upload ${firstName} → ${dest} on ${servers.length} server(s)`;
-    this.postCmdEcho(`> ${summary}`);
-
-    let okTotal = 0;
-    let failTotal = 0;
-
-    // Phase 1 — for each server: ensure connection, resolve whether `dest`
-    // behaves as a directory (so `/home/admin` and `/home/admin/` both
-    // mean "drop file inside"; matches GNU cp semantics), and pre-check
-    // which target paths already exist. We need destIsDir resolved before
-    // we know each file's final remote path, so the existence check has
-    // to happen here rather than via the simpler taskRunner pattern.
-    interface ServerCtx { server: typeof servers[number]; conn: SshConnection; destIsDir: boolean }
-    let serverCtxs: ServerCtx[];
-    try {
-      serverCtxs = await Promise.all(servers.map(async server => {
-        const conn = await this.ctx.registry.ensure(server);
-        // Stat dest to detect dir vs file vs missing. Both single- and
-        // multi-file benefit from auto-detect: `/home/admin` (existing
-        // dir) should be treated identically to `/home/admin/`.
-        let destIsDir = dest.endsWith('/');
-        let destExists = false;
-        try {
-          const st = await conn.sftp.stat(dest);
-          destExists = true;
-          if (st.isDirectory) destIsDir = true;
-        } catch (err) {
-          if (!isSftpEnoent(err)) throw err;
-          // ENOENT → leave defaults; treat as new file path (single-file
-          // case) or fail validation (multi-file case below).
-        }
-        // Multi-file requires dest to be an existing directory — there's
-        // no sensible interpretation of "drop N files at one file path".
-        if (multi && !destIsDir) {
-          throw new Error(
-            `multi-file upload to ${server.name} needs ${dest} to be an existing directory ` +
-            `(${destExists ? 'it is a file' : 'does not exist'})`
-          );
-        }
-        return { server, conn, destIsDir };
-      }));
-    } catch (err) {
-      this.postLine(`✗ upload prep failed: ${(err as Error).message}`, 'error');
+    // Same auto-connect gate every other batch action goes through: an
+    // upload WRITES to the target, so a stale checkbox tick must not
+    // silently connect and drop files on a forgotten machine.
+    const servers = await gateAutoConnect(
+      candidates, this.ctx.registry, this.ctx.config.config.settings.autoConnectOnRun
+    );
+    if (!servers) {
+      this.postLine('(upload cancelled — auto-connect declined)', 'warn');
+      return;
+    }
+    if (servers.length === 0) {
+      this.postLine('(upload — no connected servers among selection)', 'warn');
       return;
     }
 
-    // Phase 2 — dest-check overwrite confirmation. Gated on the operator's
-    // safety config: `destCheck.enabled && commands.includes('upload')`,
-    // matching how taskRunner.ts treats `task.type === 'upload'`. If the
-    // operator disabled destCheck or omitted 'upload' from commands, we
-    // respect that and skip — the auto-backup wrap (if enabled) is the
-    // remaining safety net.
-    const destCheckCfg = this.ctx.config.config.safety.destCheck;
-    const destCheckEnabled =
-      destCheckCfg.enabled && destCheckCfg.commands.includes('upload');
+    const firstName = paths[0].split(/[\\/]/).pop() ?? 'upload';
+    const summary = paths.length > 1
+      ? `\u{1F4CE} upload ${paths.length} files \u2192 ${dest} on ${servers.length} server(s)`
+      : `\u{1F4CE} upload ${firstName} \u2192 ${dest} on ${servers.length} server(s)`;
+    this.postCmdEcho(`> ${summary}`);
 
-    if (destCheckEnabled) {
-      const existingTargets = (await Promise.all(
-        serverCtxs.flatMap(({ server, conn, destIsDir }) =>
-          paths.map(async localPath => {
-            const baseName = localPath.split(/[\\/]/).pop() ?? 'upload';
-            const remotePath = destIsDir
-              ? dest.replace(/\/+$/, '') + '/' + baseName
-              : dest;
-            try {
-              await conn.sftp.stat(remotePath);
-              return { server: server.name, path: remotePath };
-            } catch (err) {
-              // ENOENT and EACCES (treat unreadable-but-existing as
-              // present, matching destCheck.findExistingDestServers
-              // behaviour) — only ENOENT means "doesn't exist".
-              return isSftpEnoent(err) ? null : { server: server.name, path: remotePath };
-            }
-          })
-        )
-      )).filter((e): e is { server: string; path: string } => e !== null);
-
-      // Phase 3 — confirm overwrites with one modal. Truncate detail at 20
-      // entries so a 50-server fleet doesn't blow the dialog.
-      if (existingTargets.length > 0) {
-        const max = 20;
-        const detail = existingTargets.slice(0, max).map(e => `${e.server}: ${e.path}`).join('\n');
-        const more = existingTargets.length > max ? `\n... and ${existingTargets.length - max} more` : '';
-        const proceed = await vscode.window.showWarningMessage(
-          `Overwrite ${existingTargets.length} existing ${existingTargets.length === 1 ? 'file' : 'files'}?`,
-          { modal: true, detail: detail + more },
-          'Overwrite'
-        );
-        if (proceed !== 'Overwrite') {
-          this.postLine('(upload cancelled — destinations already exist)', 'warn');
-          return;
-        }
-      }
+    // Shared pipeline (features/upload.ts) — dest-dir detection,
+    // overwrite confirmation, auto-backup, per-server reporting.
+    const res = await uploadToServers({
+      servers,
+      paths,
+      dest,
+      exec,
+      config: this.ctx.config.config,
+      registry: this.ctx.registry,
+      output: this.ctx.output,
+      note: (text, kind) => this.postLine(text, kind)
+    });
+    if (res) {
+      this.postCmdEcho(
+        `(upload done: ${res.ok} succeeded${res.failed ? `, ${res.failed} failed` : ''})`
+      );
     }
-
-    // Phase 4 — actual upload, reusing the connections + destIsDir
-    // resolved above so we don't re-pay the SFTP round-trips.
-    await Promise.all(serverCtxs.map(async ({ server, conn, destIsDir }) => {
-      try {
-        for (const localPath of paths) {
-          const baseName = localPath.split(/[\\/]/).pop() ?? 'upload';
-          const remotePath = destIsDir
-            ? dest.replace(/\/+$/, '') + '/' + baseName
-            : dest;
-          const data = await fs.readFile(localPath);
-          // Auto-backup pre-existing dest if operator has autoBackup +
-          // 'upload' enabled. buildSftpBackupCommand returns null when
-          // disabled, in which case we skip straight to mkdir + write.
-          const backupCmd = buildSftpBackupCommand(remotePath, this.ctx.config.config.safety.autoBackup);
-          if (backupCmd) {
-            const r = await runRemoteCommand(conn, backupCmd, { timeoutMs: 30_000 });
-            if (r.exitCode !== 0) {
-              throw new Error(`auto-backup failed: ${r.stderr.trim() || r.stdout.trim() || `exit ${r.exitCode}`}`);
-            }
-          }
-          const dirOnly = remotePath.slice(0, remotePath.lastIndexOf('/'));
-          if (dirOnly) await conn.sftp.mkdirP(dirOnly);
-          await conn.sftp.writeFile(remotePath, data);
-          if (exec) {
-            const r = await runRemoteCommand(
-              conn,
-              `chmod 0755 ${shellQuoteForRemote(remotePath)}`,
-              { timeoutMs: 10_000 }
-            );
-            if (r.exitCode !== 0) {
-              this.ctx.output.line(
-                server.name,
-                `⚠ chmod 0755 failed for ${remotePath}: ${r.stderr.trim() || r.stdout.trim()}`
-              );
-            }
-          }
-          this.ctx.output.line(
-            server.name,
-            `✓ ${remotePath} (${(data.byteLength / 1024).toFixed(1)} KB${exec ? ', mode 0755' : ''})`
-          );
-          okTotal++;
-        }
-      } catch (err) {
-        // Translate ssh2's terse "Failure" into something actionable. SFTP
-        // SSH_FX_FAILURE (code 4) lumps permission, disk-full, quota, and
-        // "writing to a directory" together — point the operator at the
-        // most likely culprits instead of leaving them stumped.
-        const e = err as Error & { code?: string | number };
-        const kind = classifySftpError(err);
-        const codeTag = e.code !== undefined ? ` (code=${e.code})` : '';
-        let humanMsg: string;
-        if (kind === 'eacces') {
-          humanMsg = `permission denied${codeTag} — verify ${server.user} can write to ${dest}`;
-        } else if (kind === 'enoent') {
-          humanMsg = `path not found${codeTag} — ${dest} or its parent dir doesn't exist`;
-        } else if (e.message === 'Failure') {
-          humanMsg =
-            `SFTP failure${codeTag} — likely permission, quota, disk full, or dest is a directory ` +
-            `(try \`ls -ld ${dest}\` and \`df -h\` on the server)`;
-        } else {
-          humanMsg = `${e.message}${codeTag}`;
-        }
-        this.ctx.output.line(server.name, `✗ upload failed: ${humanMsg}`);
-        failTotal++;
-      }
-    }));
-
-    this.postCmdEcho(
-      `(upload done: ${okTotal} succeeded${failTotal ? `, ${failTotal} failed` : ''})`
-    );
   }
 
   /** SFTP-read a remote file and place its contents on the clipboard. */
@@ -1654,9 +1642,12 @@ export class SshFleetWebviewPanel {
           // tar has -C flag for the same effect. Both produce relative paths.
           // mkdir -p first: a custom settings.remoteTempDir may not exist
           // on this server yet (harmless no-op for /tmp).
+          // `--` ends option parsing before the positional operand: a
+          // directory named e.g. `--use-compress-program=…` must never
+          // reach tar/zip as a flag (argv-injection → remote exec).
           const cmd = useZip
-            ? `mkdir -p ${shellQuoteForRemote(tmpDir)} && cd ${shellQuoteForRemote(parent)} && zip -qr ${shellQuoteForRemote(remoteTar)} ${shellQuoteForRemote(base)}`
-            : `mkdir -p ${shellQuoteForRemote(tmpDir)} && tar -czf ${shellQuoteForRemote(remoteTar)} -C ${shellQuoteForRemote(parent)} ${shellQuoteForRemote(base)}`;
+            ? `mkdir -p ${shellQuoteForRemote(tmpDir)} && cd ${shellQuoteForRemote(parent)} && zip -qr ${shellQuoteForRemote(remoteTar)} -- ${shellQuoteForRemote(base)}`
+            : `mkdir -p ${shellQuoteForRemote(tmpDir)} && tar -czf ${shellQuoteForRemote(remoteTar)} -C ${shellQuoteForRemote(parent)} -- ${shellQuoteForRemote(base)}`;
           // Background poll: every 3s, stat the staging archive and post
           // its current size into the progress UI. Lets the operator see
           // "8.2 MB" growing while a big tar runs, vs. a frozen-looking

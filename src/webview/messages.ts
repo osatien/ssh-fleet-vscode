@@ -155,6 +155,13 @@ export type WebToExtMessage =
   /** User clicked the inline "📎 Files" button — extension shows the
    *  native file picker and replies with `uploadFilesPicked`. */
   | { type: 'uploadPickFiles' }
+  /** Files dropped onto the panel — upload into the common cwd of the
+   *  selected servers. At most one of the two arrays is non-empty:
+   *  `uris` carries file:// URIs when the drag source provided them
+   *  (drag from the VSCode Explorer); `files` carries name + base64
+   *  content when only raw File objects were available (drag from the
+   *  OS file manager — the sandboxed webview cannot see their paths). */
+  | { type: 'uploadDropped'; uris: string[]; files: { name: string; base64: string }[] }
   /** User clicked the inline "Upload" button with values already filled in
    *  on the row. `paths` are absolute local fsPaths from the prior pick. */
   | { type: 'uploadAdhoc'; paths: string[]; dest: string; exec: boolean }

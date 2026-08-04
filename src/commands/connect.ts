@@ -283,6 +283,10 @@ export async function cmdUpdateCredential(ctx: CommandContext, arg: unknown): Pr
   await ctx.secrets.delete(ref);
   const fresh = await ctx.secrets.getOrPrompt(ref, label);
   if (fresh) {
+    // Stamp the rotation so the server row can show how old the stored
+    // credential is — the single most common question before a failed
+    // login turns into a support ticket.
+    ctx.passwordHistory.record(ref);
     void vscode.window.showInformationMessage(
       `SSH Fleet: credential updated for ${server.name}. Next connect will use the new value.`
     );

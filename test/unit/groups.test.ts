@@ -134,8 +134,8 @@ describe('addServersToGroup / removeServersFromGroup (YAML round-trip)', () => {
       '    host: 10.0.0.2',
       ''
     ].join('\n'));
-    const n = await addServersToGroup(cfg, ['web-01', 'web-02'], 'canary');
-    expect(n).toBe(2);
+    const r = await addServersToGroup(cfg, ['web-01', 'web-02'], 'canary');
+    expect(r.changed).toBe(2);
     const text = await read();
     expect(text).toMatch(/groups: \[ prod, canary \]|groups:\s*\n\s*- prod\s*\n\s*- canary/);
     expect(text).toContain('canary');
@@ -143,8 +143,8 @@ describe('addServersToGroup / removeServersFromGroup (YAML round-trip)', () => {
 
   it('does not duplicate an existing membership', async () => {
     await write('servers:\n  - name: web-01\n    host: 10.0.0.1\n    groups: [prod]\n');
-    const n = await addServersToGroup(cfg, ['web-01'], 'prod');
-    expect(n).toBe(0);
+    const r = await addServersToGroup(cfg, ['web-01'], 'prod');
+    expect(r.changed).toBe(0);
     expect((await read()).match(/prod/g)?.length).toBe(1);
   });
 
@@ -156,8 +156,8 @@ describe('addServersToGroup / removeServersFromGroup (YAML round-trip)', () => {
 
   it('expands shorthand scalar entries into map form', async () => {
     await write('servers:\n  - root@10.0.0.5:2222\n');
-    const n = await addServersToGroup(cfg, ['10.0.0.5'], 'prod');
-    expect(n).toBe(1);
+    const r = await addServersToGroup(cfg, ['10.0.0.5'], 'prod');
+    expect(r.changed).toBe(1);
     const text = await read();
     expect(text).toContain('host: 10.0.0.5');
     expect(text).toContain('user: root');
@@ -167,14 +167,14 @@ describe('addServersToGroup / removeServersFromGroup (YAML round-trip)', () => {
 
   it('matches map entries that have no name (falls back to host)', async () => {
     await write('servers:\n  - host: 10.0.0.7\n');
-    const n = await addServersToGroup(cfg, ['10.0.0.7'], 'prod');
-    expect(n).toBe(1);
+    const r = await addServersToGroup(cfg, ['10.0.0.7'], 'prod');
+    expect(r.changed).toBe(1);
   });
 
   it('removes a membership and drops an emptied groups key', async () => {
     await write('servers:\n  - name: web-01\n    host: 10.0.0.1\n    groups: [prod]\n');
-    const n = await removeServersFromGroup(cfg, ['web-01'], 'prod');
-    expect(n).toBe(1);
+    const r = await removeServersFromGroup(cfg, ['web-01'], 'prod');
+    expect(r.changed).toBe(1);
     const text = await read();
     expect(text).not.toContain('groups');
     expect(text).not.toContain('prod');
@@ -199,8 +199,8 @@ describe('addServersToGroup / removeServersFromGroup (YAML round-trip)', () => {
       '    groups: [prod, canary]',
       ''
     ].join('\n'));
-    const n = await removeServersFromGroup(cfg, undefined, 'prod');
-    expect(n).toBe(2);
+    const r = await removeServersFromGroup(cfg, undefined, 'prod');
+    expect(r.changed).toBe(2);
     const text = await read();
     expect(text).not.toContain('prod');
     expect(text).toContain('canary');
@@ -209,5 +209,43 @@ describe('addServersToGroup / removeServersFromGroup (YAML round-trip)', () => {
   it('throws when the config has no servers list', async () => {
     await write('tasks: []\n');
     await expect(addServersToGroup(cfg, ['x'], 'g')).rejects.toThrow(/servers/);
+  });
+});
+
+describe('group edit outcomes are distinguishable', () => {
+  let dir: string;
+  let cfg: string;
+
+  beforeEach(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ssh-fleet-outcome-'));
+    cfg = path.join(dir, 'default.yml');
+    await fs.writeFile(cfg,
+      'servers:\n  - name: web-01\n    host: 10.0.0.1\n    groups: [prod]\n', 'utf-8');
+  });
+  afterEach(async () => { await fs.rm(dir, { recursive: true, force: true }); });
+
+  it('separates "already in the group" from "not found in the file"', async () => {
+    // Already a member: matched, nothing written, nothing missing.
+    const already = await addServersToGroup(cfg, ['web-01'], 'prod');
+    expect(already).toEqual({ changed: 0, matched: ['web-01'], missing: [] });
+
+    // Name the YAML doesn't contain: also writes nothing, but the
+    // operator must be told rather than shown "already in the group".
+    const absent = await addServersToGroup(cfg, ['ghost-99'], 'prod');
+    expect(absent.changed).toBe(0);
+    expect(absent.matched).toEqual([]);
+    expect(absent.missing).toEqual(['ghost-99']);
+  });
+
+  it('reports a partial match honestly', async () => {
+    const r = await addServersToGroup(cfg, ['web-01', 'ghost-99'], 'canary');
+    expect(r.changed).toBe(1);
+    expect(r.missing).toEqual(['ghost-99']);
+  });
+
+  it('removal reports missing names too', async () => {
+    const r = await removeServersFromGroup(cfg, ['ghost-99'], 'prod');
+    expect(r.changed).toBe(0);
+    expect(r.missing).toEqual(['ghost-99']);
   });
 });

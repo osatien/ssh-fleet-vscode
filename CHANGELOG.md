@@ -3,6 +3,22 @@
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.11.0] — 2026-08-02
+
+### Added
+- **Filter by group**: pick which groups to show and the server list narrows to their members. Selecting several groups shows the union; combined with the env/module/text filters it narrows further.
+- Server rows show **when their stored credential was last set**, from the extension's own rotations or from a `last_password_update` field in the config. Servers that never cache a credential (OTP, plaintext password, agent) don't show the line.
+
+### Changed
+- All filter conditions now live under one collapsible **Filter** row, so the server list no longer starts seven rows down. The row carries the active filter summary while collapsed and opens itself whenever a filter is set. "Recent connections" stays at the top level.
+- **Remove from Group** no longer asks which group when the answer is already clear — removing a server from the group node it's shown under, or from its only group, happens directly.
+- Adding to a group now distinguishes "already in that group" from "that server isn't in the config file", which previously reported the same message.
+
+### Fixed
+- Connect and Disconnect were missing from the right-click menu for servers shown under a group.
+- Ticking a group's checkbox no longer selects members hidden by the active filter, and a connected server no longer loses its tick when a filter is applied — its row is still on screen. A server that disconnects while filtered out now drops out of the selection with its row.
+- The credential-age line no longer appears for servers whose password is never stored.
+
 ## [0.10.0] — 2026-08-02
 
 ### Added

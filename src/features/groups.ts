@@ -32,21 +32,38 @@ function entryName(item: unknown): string | undefined {
   return undefined;
 }
 
+/**
+ * Outcome of a group edit. `changed` and `matched` are deliberately
+ * separate: "the server was already in the group" and "no entry in the
+ * YAML matched that server name" both write nothing, but only the second
+ * means something is wrong (a name the loaded config resolves
+ * differently from the file text), and the operator has to be told.
+ */
+export interface GroupEditResult {
+  /** Entries actually rewritten. */
+  changed: number;
+  /** Requested server names found in the YAML at all. */
+  matched: string[];
+  /** Requested names with no matching entry — nothing was done for them. */
+  missing: string[];
+}
+
 async function editConfig(
   configPath: string,
-  edit: (servers: YAML.YAMLSeq, doc: YAML.Document) => number
-): Promise<number> {
+  edit: (servers: YAML.YAMLSeq, doc: YAML.Document, seen: Set<string>) => number
+): Promise<GroupEditResult> {
   const text = await fs.readFile(configPath, 'utf-8');
   const doc = YAML.parseDocument(text);
   const servers = doc.get('servers');
   if (!YAML.isSeq(servers)) {
     throw new Error(`No 'servers:' list found in ${configPath}`);
   }
-  const changed = edit(servers, doc);
+  const seen = new Set<string>();
+  const changed = edit(servers, doc, seen);
   if (changed > 0) {
     await fs.writeFile(configPath, doc.toString({ lineWidth: 0 }), 'utf-8');
   }
-  return changed;
+  return { changed, matched: [...seen], missing: [] };
 }
 
 function groupsSeqOf(item: YAML.YAMLMap): YAML.YAMLSeq | undefined {
@@ -69,13 +86,14 @@ export async function addServersToGroup(
   configPath: string,
   serverNames: readonly string[],
   group: string
-): Promise<number> {
+): Promise<GroupEditResult> {
   const wanted = new Set(serverNames);
-  return editConfig(configPath, (servers, doc) => {
+  const res = await editConfig(configPath, (servers, doc, seen) => {
     let changed = 0;
     servers.items.forEach((item, i) => {
       const name = entryName(item);
       if (!name || !wanted.has(name)) return;
+      seen.add(name);
       if (YAML.isScalar(item) && typeof item.value === 'string') {
         const parsed = parseServerShorthand(item.value);
         const entry: Record<string, unknown> = { host: parsed.host };
@@ -99,6 +117,7 @@ export async function addServersToGroup(
     log.info(`Groups: added '${group}' to ${changed} server(s) in ${configPath}`);
     return changed;
   });
+  return { ...res, missing: serverNames.filter(n => !res.matched.includes(n)) };
 }
 
 /**
@@ -110,13 +129,15 @@ export async function removeServersFromGroup(
   configPath: string,
   serverNames: readonly string[] | undefined,
   group: string
-): Promise<number> {
+): Promise<GroupEditResult> {
   const wanted = serverNames ? new Set(serverNames) : undefined;
-  return editConfig(configPath, servers => {
+  const res = await editConfig(configPath, (servers, _doc, seen) => {
     let changed = 0;
     for (const item of servers.items) {
       const name = entryName(item);
-      if (!name || (wanted && !wanted.has(name)) || !YAML.isMap(item)) continue;
+      if (!name || (wanted && !wanted.has(name))) continue;
+      seen.add(name);
+      if (!YAML.isMap(item)) continue;
       const g = groupsSeqOf(item);
       if (!g || !seqHas(g, group)) continue;
       g.items = g.items.filter(n => !(YAML.isScalar(n) && n.value === group));
@@ -126,6 +147,10 @@ export async function removeServersFromGroup(
     log.info(`Groups: removed '${group}' from ${changed} server(s) in ${configPath}`);
     return changed;
   });
+  return {
+    ...res,
+    missing: serverNames ? serverNames.filter(n => !res.matched.includes(n)) : []
+  };
 }
 
 /**

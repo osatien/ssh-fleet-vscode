@@ -16,6 +16,7 @@ import type { ServerFilterState } from '../state/serverFilter.js';
 import type { PrefsStore } from '../state/prefs.js';
 import type { BackupHealthState } from '../state/backupHealth.js';
 import type { ConnectionHistoryStore } from '../state/connectionHistory.js';
+import type { PasswordHistoryStore } from '../state/passwordHistory.js';
 import type { WorkdirStateStore } from '../state/workdirState.js';
 
 export interface CommandContext {
@@ -38,6 +39,7 @@ export interface CommandContext {
   backupHealth: BackupHealthState;
   workdirState: WorkdirStateStore;
   connectionHistory: ConnectionHistoryStore;
+  passwordHistory: PasswordHistoryStore;
   /** Active Terminal instances per server name. Multiple terminals per
    *  server are allowed — each Open Terminal click spawns a fresh PTY
    *  channel so operators can have parallel shells to the same host

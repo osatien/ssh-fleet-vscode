@@ -210,6 +210,7 @@ export class SshFleetWebviewPanel {
 
     const availableEnvs = ServerFilterState.availableEnvs(cfg.servers);
     const availableModules = ServerFilterState.availableModules(cfg.servers);
+    const availableGroups = ServerFilterState.availableGroups(cfg.servers);
 
     // Aggregate backup-dir health across the operator's current
     // selection (or all servers when nothing is ticked, so the badge has
@@ -246,8 +247,10 @@ export class SshFleetWebviewPanel {
       deselectAfterRun: this.ctx.prefs.deselectAfterRun,
       availableEnvs,
       availableModules,
+      availableGroups,
       filterEnvs: this.ctx.serverFilter.selectedEnvs,
       filterModules: this.ctx.serverFilter.selectedModules,
+      filterGroups: this.ctx.serverFilter.selectedGroups,
       filterText: this.ctx.serverFilter.filterText,
       aliases: { ...cfg.aliases },
       lsCommand: cfg.settings.lsCommand,
@@ -526,6 +529,7 @@ export class SshFleetWebviewPanel {
         case 'filterSet': {
           if (msg.envs !== undefined) this.ctx.serverFilter.setEnvs(msg.envs);
           if (msg.modules !== undefined) this.ctx.serverFilter.setModules(msg.modules);
+          if (msg.groups !== undefined) this.ctx.serverFilter.setGroups(msg.groups);
           if (msg.text !== undefined) this.ctx.serverFilter.setText(msg.text);
           return;
         }

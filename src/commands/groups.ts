@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { basename } from 'node:path';
 import type { CommandContext } from './context.js';
 import type { ServerConfig } from '../config/types.js';
 import {
@@ -187,13 +188,25 @@ async function addToGroupAndReload(
 ): Promise<void> {
   const path = await activeConfigPath(ctx);
   if (!path) return;
-  const n = await addServersToGroup(path, names, group);
+  const res = await addServersToGroup(path, names, group);
   await ctx.config.reload();
-  void vscode.window.showInformationMessage(
-    n > 0
-      ? `SSH Fleet: added ${n} server(s) to group '${group}'.`
-      : `SSH Fleet: all ${names.length} server(s) were already in '${group}'.`
-  );
+  // Three distinct outcomes — collapsing them into "already in the
+  // group" hid the one that actually needs attention: a server the
+  // loaded config knows but whose entry can't be found in the file.
+  if (res.missing.length > 0) {
+    void vscode.window.showWarningMessage(
+      `SSH Fleet: could not find ${res.missing.length} server(s) in ${basename(path)} — ` +
+      `${res.missing.join(', ')}. ${res.changed} added to '${group}'.`
+    );
+  } else if (res.changed > 0) {
+    void vscode.window.showInformationMessage(
+      `SSH Fleet: added ${res.changed} server(s) to group '${group}'.`
+    );
+  } else {
+    void vscode.window.showInformationMessage(
+      `SSH Fleet: ${names.length === 1 ? `'${names[0]}' is` : `all ${names.length} servers are`} already in '${group}'.`
+    );
+  }
 }
 
 /** Right-click on one or more servers (or with ticked servers) → pick/create a group. */
@@ -315,6 +328,16 @@ export async function cmdSelectGroupMembers(ctx: CommandContext, arg: unknown): 
 }
 
 /** Right-click on server(s) → pick one of their groups to leave. */
+/** The group a clicked row was rendered under, when every clicked row
+ *  agrees on it. Disagreement (a multi-select spanning two groups) means
+ *  there IS a choice to make, so we fall through to the picker. */
+function contextGroup(arg: unknown, multi: unknown): string | undefined {
+  const items = Array.isArray(multi) && multi.length > 0 ? multi : [arg];
+  const groups = items.map(i => (i as { parentGroup?: string } | undefined)?.parentGroup);
+  const first = groups[0];
+  return first && groups.every(g => g === first) ? first : undefined;
+}
+
 export async function cmdRemoveFromGroup(ctx: CommandContext, arg: unknown, multi: unknown): Promise<void> {
   const names = targetServerNames(ctx, arg, multi);
   if (names.length === 0) {
@@ -332,17 +355,37 @@ export async function cmdRemoveFromGroup(ctx: CommandContext, arg: unknown, mult
     void vscode.window.showInformationMessage('SSH Fleet: the chosen server(s) are not in any group.');
     return;
   }
-  const group = await vscode.window.showQuickPick([...groups].sort(), {
-    title: names.length === 1
-      ? `Remove '${names[0]}' from which group?`
-      : `Remove ${names.length} servers from which group?`
-  });
+  // The tree already answers "which group?" when the row was clicked
+  // under one, and a server in exactly one group leaves nothing to pick
+  // either. The picker only earns its keystroke when a real choice
+  // exists; the toast afterwards is the confirmation, and re-adding
+  // undoes it.
+  const sorted = [...groups].sort();
+  const fromContext = contextGroup(arg, multi);
+  const group = (fromContext && groups.has(fromContext))
+    ? fromContext
+    : sorted.length === 1
+      ? sorted[0]
+      : await vscode.window.showQuickPick(sorted, {
+        title: names.length === 1
+          ? `Remove '${names[0]}' from which group?`
+          : `Remove ${names.length} servers from which group?`
+      });
   if (!group) return;
   const path = await activeConfigPath(ctx);
   if (!path) return;
-  const n = await removeServersFromGroup(path, names, group);
+  const res = await removeServersFromGroup(path, names, group);
   await ctx.config.reload();
-  void vscode.window.showInformationMessage(`SSH Fleet: removed ${n} server(s) from '${group}'.`);
+  if (res.missing.length > 0) {
+    void vscode.window.showWarningMessage(
+      `SSH Fleet: could not find ${res.missing.join(', ')} in ${basename(path)}; ` +
+      `removed ${res.changed} other server(s) from '${group}'.`
+    );
+  } else {
+    void vscode.window.showInformationMessage(
+      `SSH Fleet: removed ${res.changed} server(s) from '${group}'.`
+    );
+  }
 }
 
 /**

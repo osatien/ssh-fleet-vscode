@@ -52,8 +52,12 @@ export interface PanelStateSnapshot {
   /** Filter state — webview renders an always-visible filter row. */
   availableEnvs: string[];
   availableModules: string[];
+  /** Distinct `groups:` values — the sidebar filter offers them as a
+   *  fourth axis so a big fleet can be narrowed to one or two groups. */
+  availableGroups: string[];
   filterEnvs: string[];
   filterModules: string[];
+  filterGroups: string[];
   filterText: string;
 
   /** Aliases (name → expansion) so the cmd input can offer auto-suggest. */
@@ -150,7 +154,7 @@ export type WebToExtMessage =
   | { type: 'aliasesGet' }
   | { type: 'aliasesSave'; aliases: Record<string, string> }
   | { type: 'prefsSet'; hideTimestamps?: boolean; deselectAfterRun?: boolean }
-  | { type: 'filterSet'; envs?: string[]; modules?: string[]; text?: string }
+  | { type: 'filterSet'; envs?: string[]; modules?: string[]; groups?: string[]; text?: string }
   | { type: 'filterClear' }
   /** User clicked the inline "📎 Files" button — extension shows the
    *  native file picker and replies with `uploadFilesPicked`. */

@@ -133,6 +133,10 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
   r('ssh-fleet.groupFromPastedList', () => cmdGroupFromPastedList(ctx));
   r('ssh-fleet.selectGroupMembers', arg => cmdSelectGroupMembers(ctx, arg));
   r('ssh-fleet.removeFromGroup', (arg, multi) => cmdRemoveFromGroup(ctx, arg, multi));
+  // Same handler: the row's own group is read from the tree item, so it
+  // removes without asking. Separate id purely so package.json can give
+  // it a different label on group-nested rows.
+  r('ssh-fleet.removeFromThisGroup', (arg, multi) => cmdRemoveFromGroup(ctx, arg, multi));
   r('ssh-fleet.deleteGroup', arg => cmdDeleteGroup(ctx, arg));
   r('ssh-fleet.groupMoveUp', arg => cmdGroupMoveUp(ctx, arg));
   r('ssh-fleet.groupMoveDown', arg => cmdGroupMoveDown(ctx, arg));

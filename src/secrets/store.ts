@@ -28,7 +28,20 @@ export class SecretStore {
 
   async delete(ref: string): Promise<void> {
     await this.secrets.delete(PREFIX + ref);
+    this.onDidDelete?.(ref);
   }
+
+  /** Called after any successful secret write, with the ref. Set by
+   *  extension activation so PasswordHistoryStore can stamp the time
+   *  without SecretStore having to know about it. */
+  onDidWrite?: (ref: string) => void;
+
+  /** Called after a secret is removed. Needed because "when was this
+   *  credential last set" must stop being answered once there IS no
+   *  credential — an Update Credential… that the operator cancels at
+   *  the prompt deletes the old value and stores nothing, and a stale
+   *  "updated 3d ago" line would imply a cached secret that's gone. */
+  onDidDelete?: (ref: string) => void;
 
   async getOrPrompt(ref: string, prompt: string): Promise<string | undefined> {
     const existing = await this.get(ref);
@@ -51,6 +64,11 @@ export class SecretStore {
       });
       if (entered !== undefined) {
         await this.set(ref, entered);
+        // Every write to a ref is a rotation from the fleet's point of
+        // view — the first-connect prompt included, since that's when
+        // this workstation learned the current value. Subscribers (the
+        // Servers tree) show the age on the row.
+        this.onDidWrite?.(ref);
       }
       return entered;
     });

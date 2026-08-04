@@ -19,6 +19,7 @@ import { BackupHealthState } from './state/backupHealth.js';
 import { KeepAwake } from './state/keepAwake.js';
 import { WorkdirStateStore } from './state/workdirState.js';
 import { ConnectionHistoryStore } from './state/connectionHistory.js';
+import { PasswordHistoryStore } from './state/passwordHistory.js';
 import { ServerTreeProvider } from './views/serverTreeProvider.js';
 import { ServerTreeDropController } from './views/serverTreeDnd.js';
 import { treeDropUploadFlow } from './features/upload.js';
@@ -121,6 +122,13 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<void> {
   // both stamp fresh). Surfaces in the ServerNode tooltip and powers the
   // "Recent Connections" filter row.
   const connectionHistory = new ConnectionHistoryStore(workdirState);
+  // Lives in the workdir state alongside connection history: credential
+  // rotation is a property of the fleet, not of this workstation's user
+  // profile, so it survives a profile reset the same way.
+  const passwordHistory = new PasswordHistoryStore(workdirState);
+  ctx.subscriptions.push(passwordHistory);
+  secrets.onDidWrite = ref => passwordHistory.record(ref);
+  secrets.onDidDelete = ref => passwordHistory.forget(ref);
   ctx.subscriptions.push(connectionHistory);
   ctx.subscriptions.push(registry.onChange(name => {
     if (registry.get(name)?.state === 'connected') {
@@ -171,7 +179,8 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<void> {
 
   const serverTreeProvider = new ServerTreeProvider(
     config.config, registry, config.onDidChange, selection, ctx.extensionUri, serverFilter,
-    connectionHistory
+    connectionHistory,
+    passwordHistory
   );
   ctx.subscriptions.push(serverTreeProvider);
   // File drops onto the tree (privileged path — real fs paths, no size
@@ -385,6 +394,7 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<void> {
     backupHealth,
     workdirState,
     connectionHistory,
+    passwordHistory,
     terminals: new Map()
   };
   for (const d of registerCommands(cmdCtx)) {

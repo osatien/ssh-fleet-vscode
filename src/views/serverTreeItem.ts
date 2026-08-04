@@ -18,19 +18,27 @@ export type TreeNode =
 export class FilterRootNode extends vscode.TreeItem {
   readonly kind = 'filter-root' as const;
   constructor(
-    readonly axis: 'env' | 'module' | 'text' | 'clear' | 'recent' | 'recent-conn',
+    readonly axis: 'all' | 'env' | 'module' | 'group' | 'text' | 'clear' | 'recent' | 'recent-conn',
     label: string,
     description: string,
     iconId: string,
-    options: { expandable: boolean; commandId?: string }
+    options: { expandable: boolean; commandId?: string; expanded?: boolean }
   ) {
     super(
       label,
-      options.expandable ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None
+      options.expandable
+        ? (options.expanded
+          ? vscode.TreeItemCollapsibleState.Expanded
+          : vscode.TreeItemCollapsibleState.Collapsed)
+        : vscode.TreeItemCollapsibleState.None
     );
     this.description = description;
     this.iconPath = new vscode.ThemeIcon(iconId);
     this.contextValue = `filter-${axis}`;
+    // Stable id so VSCode remembers whether the operator left this row
+    // expanded — the description changes as the filter changes, and
+    // label-derived identity would reset the state on every edit.
+    this.id = `filter:${axis}`;
     if (options.commandId) {
       this.command = { command: options.commandId, title: label };
     }
@@ -94,7 +102,7 @@ function formatRelativeTime(ts: number): string {
 export class FilterValueNode extends vscode.TreeItem {
   readonly kind = 'filter-value' as const;
   constructor(
-    readonly axis: 'env' | 'module',
+    readonly axis: 'env' | 'module' | 'group',
     readonly value: string,
     selected: boolean
   ) {
@@ -151,7 +159,15 @@ export class ServerNode extends vscode.TreeItem {
     readonly warnLabel: { label: string; color: string } | undefined,
     selected: boolean,
     extensionUri: vscode.Uri,
-    lastConnectedTs?: number
+    lastConnectedTs?: number,
+    passwordUpdatedTs?: number,
+    /** The group node this row is rendered under, when it is. The same
+     *  server appears under every group it belongs to, so this is the
+     *  only way an action invoked from the row can know WHICH group the
+     *  operator was looking at — "Remove from Group" uses it to skip
+     *  asking a question the tree already answered. Undefined for rows
+     *  at top level (ungrouped, Recent connections). */
+    readonly parentGroup?: string
   ) {
     super(server.name, vscode.TreeItemCollapsibleState.None);
 
@@ -183,11 +199,17 @@ export class ServerNode extends vscode.TreeItem {
     const lastConnectedLine = lastConnectedTs
       ? `last connected: ${formatLastConnected(lastConnectedTs)}\n\n`
       : '';
+    // Only meaningful for auth types that keep a secret here; agent auth
+    // and passphrase-less keys pass undefined and render nothing.
+    const passwordLine = passwordUpdatedTs
+      ? `credential updated: ${formatLastConnected(passwordUpdatedTs)}\n\n`
+      : '';
     this.tooltip = new vscode.MarkdownString(
       `**${server.name}**\n\n` +
       `\`${server.user}@${server.host}:${server.port}\`\n\n` +
       `state: ${stateText}\n\n` +
       lastConnectedLine +
+      passwordLine +
       (server.groups.length > 0 ? `groups: ${server.groups.join(', ')}\n\n` : '') +
       (server.meta?.environment ? `environment: ${server.meta.environment}\n\n` : '') +
       (server.meta?.module ? `module: ${server.meta.module}\n\n` : '') +
@@ -200,7 +222,11 @@ export class ServerNode extends vscode.TreeItem {
     // because state colour carries semantics).
     const iconUri = vscode.Uri.joinPath(extensionUri, 'resources', 'icons', `state-${state}.svg`);
     this.iconPath = { light: iconUri, dark: iconUri };
-    this.contextValue = state === 'connected' ? 'server-connected' : 'server';
+    // `-in-group` suffix lets package.json show a labelled "Remove from
+    // <group>" item on rows that sit under a group node, and the plain
+    // "Remove from Group…" (which asks) everywhere else.
+    const base = state === 'connected' ? 'server-connected' : 'server';
+    this.contextValue = parentGroup ? `${base}-in-group` : base;
     this.checkboxState = selected
       ? vscode.TreeItemCheckboxState.Checked
       : vscode.TreeItemCheckboxState.Unchecked;

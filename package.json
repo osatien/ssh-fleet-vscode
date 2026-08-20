@@ -2,7 +2,7 @@
   "name": "ssh-fleet-vscode",
   "displayName": "SSH Fleet",
   "description": "Manage SSH servers from your editor: run commands on selected servers, browse remote files, edit via SFTP.",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "preview": true,
   "private": true,
   "license": "MIT",
@@ -584,6 +584,11 @@
           "command": "ssh-fleet.revealWorkspace",
           "when": "view == ssh-fleet.servers",
           "group": "3_workspace@2"
+        },
+        {
+          "command": "ssh-fleet.copySelectedHosts",
+          "when": "view == ssh-fleet.servers",
+          "group": "2_actions@0"
         }
       ],
       "view/item/context": [

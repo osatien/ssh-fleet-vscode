@@ -82,6 +82,13 @@ function normalizeServer(input: unknown): Dict | undefined {
   if (!auth) {
     if (typeof s.key_file === 'string' && s.key_file) {
       auth = { type: 'key', keyPath: s.key_file };
+    } else if (typeof s.passwordRef === 'string' && s.passwordRef) {
+      // Flat form pointing at the keychain. Lets a config keep the
+      // legacy `host`/`username`/… shape (which other tooling reads and
+      // writes) while the secret itself lives in SecretStorage — before
+      // this, expressing that required restructuring the entry into an
+      // `auth:` block.
+      auth = { type: 'password', passwordRef: s.passwordRef };
     } else if (typeof s.password === 'string' && s.password) {
       // Legacy `ENC(...)` placeholders (from a deprecated master-password
       // encryption scheme) are treated as opaque markers — we don't try to

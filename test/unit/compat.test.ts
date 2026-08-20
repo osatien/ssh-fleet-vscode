@@ -96,6 +96,38 @@ describe('normalizeRawConfig — server fields', () => {
     expect(s.auth).toEqual({ type: 'key', keyPath: '~/.ssh/id_rsa' });
   });
 
+  it('maps flat passwordRef → auth.type=password,passwordRef', () => {
+    // Lets a config keep the flat shape its other tooling reads/writes
+    // while the secret itself lives in the keychain.
+    const r = normalizeRawConfig({ servers: [{ host: 'h', user: 'u', passwordRef: 'h-password' }] });
+    const s = (r.servers as Array<Record<string, unknown>>)[0];
+    expect(s.auth).toEqual({ type: 'password', passwordRef: 'h-password' });
+  });
+
+  it('prefers a flat passwordRef over a flat plaintext password', () => {
+    const r = normalizeRawConfig({
+      servers: [{ host: 'h', user: 'u', passwordRef: 'h-password', password: 'leftover' }]
+    });
+    const s = (r.servers as Array<Record<string, unknown>>)[0];
+    expect(s.auth).toEqual({ type: 'password', passwordRef: 'h-password' });
+  });
+
+  it('still prefers key_file over a flat passwordRef', () => {
+    const r = normalizeRawConfig({
+      servers: [{ host: 'h', user: 'u', key_file: '~/.ssh/id', passwordRef: 'h-password' }]
+    });
+    const s = (r.servers as Array<Record<string, unknown>>)[0];
+    expect(s.auth).toEqual({ type: 'key', keyPath: '~/.ssh/id' });
+  });
+
+  it('carries a flat cachePassword onto a flat passwordRef entry', () => {
+    const r = normalizeRawConfig({
+      servers: [{ host: 'h', user: 'u', passwordRef: 'h-password', cachePassword: false }]
+    });
+    const s = (r.servers as Array<Record<string, unknown>>)[0];
+    expect(s.auth).toEqual({ type: 'password', passwordRef: 'h-password', cachePassword: false });
+  });
+
   it('maps flat plaintext password → auth.type=password,password', () => {
     const r = normalizeRawConfig({ servers: [{ host: 'h', user: 'u', password: 's3cret' }] });
     const s = (r.servers as Array<Record<string, unknown>>)[0];

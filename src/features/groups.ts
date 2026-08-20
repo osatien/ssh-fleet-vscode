@@ -18,8 +18,10 @@ import { log } from '../util/logger.js';
  */
 
 /** Matches the name-resolution rules in config/compat.ts: a shorthand
- *  scalar entry resolves to its host part; a map entry to `name ?? host`. */
-function entryName(item: unknown): string | undefined {
+ *  scalar entry resolves to its host part; a map entry to `name ?? host`.
+ *  Exported so other config-editing features locate the same entry the
+ *  loader resolved a server from. */
+export function entryName(item: unknown): string | undefined {
   if (YAML.isScalar(item) && typeof item.value === 'string') {
     return parseServerShorthand(item.value).host;
   }

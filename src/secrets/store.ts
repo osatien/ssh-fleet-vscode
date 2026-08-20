@@ -24,6 +24,15 @@ export class SecretStore {
 
   async set(ref: string, value: string): Promise<void> {
     await this.secrets.store(PREFIX + ref, value);
+    // Every write to a ref is a rotation from the fleet's point of view
+    // — a first-connect prompt included, since that's when this
+    // workstation learned the current value. Notifying here rather than
+    // at each call site is what makes the contract below true: callers
+    // that store a secret directly (Add Server, moving a plaintext
+    // password into the keychain, config migration) would otherwise
+    // leave the Servers tree showing no age for a credential the
+    // operator just set.
+    this.onDidWrite?.(ref);
   }
 
   async delete(ref: string): Promise<void> {
@@ -63,12 +72,7 @@ export class SecretStore {
         placeHolder: 'value will be stored in the system keychain'
       });
       if (entered !== undefined) {
-        await this.set(ref, entered);
-        // Every write to a ref is a rotation from the fleet's point of
-        // view — the first-connect prompt included, since that's when
-        // this workstation learned the current value. Subscribers (the
-        // Servers tree) show the age on the row.
-        this.onDidWrite?.(ref);
+        await this.set(ref, entered);   // stamps the rotation for us
       }
       return entered;
     });

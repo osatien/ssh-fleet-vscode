@@ -1,4 +1,6 @@
 import * as path from 'node:path';
+import * as nodeFs from 'node:fs/promises';
+import * as YAML from 'yaml';
 import * as vscode from 'vscode';
 import { initLogger, log } from './util/logger.js';
 import { Workspace } from './workspace.js';
@@ -23,6 +25,10 @@ import { PasswordHistoryStore } from './state/passwordHistory.js';
 import { ServerTreeProvider } from './views/serverTreeProvider.js';
 import { ServerTreeDropController } from './views/serverTreeDnd.js';
 import { treeDropUploadFlow } from './features/upload.js';
+import {
+  findPlaintextPasswords,
+  migratePlaintextPasswords
+} from './features/plaintextMigration.js';
 import { TaskTreeProvider } from './views/taskTreeProvider.js';
 import { ConfigsTreeProvider } from './views/configsTreeProvider.js';
 import { StatusBar } from './views/statusBar.js';
@@ -143,6 +149,81 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<void> {
   // 🛡 backup badge gray if any selected server's probe fails. Without
   // this, the operator sees "backup is on" right up until their first rm
   // dies on a Permission denied at 3am.
+  // Plaintext passwords in the config: move them into the OS keychain
+  // (or just report them) per `settings.plaintextPasswords`. Runs on
+  // activation and after every reload — the rewrite itself triggers a
+  // reload, which finds nothing left to do and stops there.
+  // Guards against re-entry: activation kicks this off while the config
+  // watcher may fire at the same moment, and two concurrent runs would
+  // each read the same plaintext, write the same file and show the same
+  // toast twice.
+  let plaintextPass: Promise<void> | undefined;
+  // Set when a config change lands mid-run. Dropping that event outright
+  // would leave a password added during the run unmigrated until the
+  // next save, so the run is repeated once instead. It terminates: the
+  // repeat finds nothing left and returns before writing anything.
+  let plaintextAgain = false;
+  // Remembers what was already reported in 'warn' mode so an unrelated
+  // config edit doesn't re-nag about the same servers on every save —
+  // while a NEWLY added plaintext password still gets flagged.
+  let lastWarned: string | undefined;
+  const runPlaintextPasswords = async (): Promise<void> => {
+    const mode = config.config.settings.plaintextPasswords;
+    if (mode === 'ignore') return;
+    const configPath = await workspace.resolveActiveConfig();
+    if (!configPath) return;
+    try {
+      if (mode === 'warn') {
+        const raw = await nodeFs.readFile(configPath, { encoding: 'utf-8' });
+        const found = findPlaintextPasswords(YAML.parseDocument(raw));
+        if (found.length === 0) {
+          lastWarned = undefined;
+          return;
+        }
+        const names = found.map(f => f.server).sort();
+        const signature = `${configPath}\u0000${names.join(',')}`;
+        if (signature === lastWarned) return;
+        lastWarned = signature;
+        void vscode.window.showWarningMessage(
+          `SSH Fleet: ${found.length} server(s) keep a plaintext password in ` +
+          `${path.basename(configPath)} (${names.join(', ')}). ` +
+          `Set settings.plaintextPasswords: migrate to move them into the keychain.`
+        );
+        return;
+      }
+      const moved = await migratePlaintextPasswords(
+        configPath, (ref, value) => secrets.set(ref, value)
+      );
+      if (moved.length === 0) return;
+      await config.reload();
+      void vscode.window.showInformationMessage(
+        `SSH Fleet: moved ${moved.length} plaintext password(s) out of ` +
+        `${path.basename(configPath)} into the keychain. ` +
+        'Change them on the server too if the file was ever shared or committed.'
+      );
+    } catch (err) {
+      log.error('Plaintext password handling failed', err);
+      void vscode.window.showErrorMessage(
+        `SSH Fleet: could not migrate plaintext passwords — ${(err as Error).message}`
+      );
+    }
+  };
+  const handlePlaintextPasswords = (): void => {
+    if (plaintextPass) {
+      plaintextAgain = true;
+      return;
+    }
+    plaintextPass = runPlaintextPasswords().finally(() => {
+      plaintextPass = undefined;
+      if (plaintextAgain) {
+        plaintextAgain = false;
+        handlePlaintextPasswords();
+      }
+    });
+  };
+  handlePlaintextPasswords();
+  ctx.subscriptions.push(config.onDidChange(() => handlePlaintextPasswords()));
+
   const backupHealth = new BackupHealthState(registry, config);
   ctx.subscriptions.push(backupHealth);
   // (PrefsStore is created near the top so ConfigStore can read task-file

@@ -3,6 +3,21 @@
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.12.0] — 2026-08-19
+
+### Added
+- **Flat server entries**: credential fields can sit directly on the entry (`password`, `passwordRef`, `cachePassword`) instead of inside an `auth:` block. Credential edits made from the UI keep whichever shape the entry already uses.
+- **Plaintext passwords are moved into the OS keychain on load**, leaving a `passwordRef` behind. `settings.plaintextPasswords` chooses `migrate` (default), `warn` or `ignore`; `$VAR` references and `ENC(...)` markers are never touched.
+- **Copy Selected Hosts to Clipboard**. Copy Host on a multi-row selection copies one host per line.
+
+### Changed
+- **Update Credential…** now works whatever the storage shape — keychain refs, servers without an explicit ref, and plaintext passwords, which it offers to move into the keychain or rewrite in place.
+- **Auto-backup now covers saving a remote file from the editor**, once per editing session rather than on every save.
+- `$VAR` / `${VAR}` are no longer expanded in task `command:` and `args:`, alias bodies, or `settings.lsCommand` — those run on the server, where the variable belongs. Use a task's `env:` block to pass a local value in.
+
+### Fixed
+- Credential age was missing for passwords stored without a prompt, such as when adding a server.
+
 ## [0.11.0] — 2026-08-02
 
 ### Added

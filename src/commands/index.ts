@@ -79,7 +79,7 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
   r('ssh-fleet.connectSelected', () => cmdConnectSelected(ctx));
   r('ssh-fleet.disconnectSelected', () => cmdDisconnectSelected(ctx));
   r('ssh-fleet.updateCredential', arg => cmdUpdateCredential(ctx, arg));
-  r('ssh-fleet.copyHost', arg => cmdCopyHost(ctx, arg));
+  r('ssh-fleet.copyHost', (arg, multi) => cmdCopyHost(ctx, arg, multi));
   r('ssh-fleet.openTerminal', arg => cmdOpenTerminal(ctx, arg));
   r('ssh-fleet.runCommand', arg => cmdRunCommand(ctx, arg));
   r('ssh-fleet.runOnGroup', () => cmdRunOnGroup(ctx));

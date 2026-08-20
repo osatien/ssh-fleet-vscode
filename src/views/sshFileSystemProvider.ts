@@ -2,6 +2,9 @@ import * as vscode from 'vscode';
 import type { ConnectionRegistry } from '../ssh/connection.js';
 import type { ConfigStore } from '../config/loader.js';
 import { classifySftpError, isSftpEnoent, type SshSftp, type SftpStat } from '../ssh/sftp.js';
+import type { SshConnection } from '../ssh/connection.js';
+import { runRemoteCommand } from '../ssh/runner.js';
+import { buildSftpBackupCommand } from '../features/backup.js';
 import { log } from '../util/logger.js';
 
 export const SCHEME = 'ssh-fleet';
@@ -77,18 +80,69 @@ export class SshFileSystemProvider implements vscode.FileSystemProvider, vscode.
    */
   private readonly lastSeenMtime = new Map<string, number>();
 
+  /**
+   * URIs already auto-backed-up since they were last read.
+   *
+   * Every other write path backs up once per operation, but an editor
+   * saves over and over. Backing up each save would bury the copy that
+   * actually matters — the content as it stood BEFORE this editing
+   * session — under a pile of intermediate ones, and fill backupDir.
+   * `readFile` clears the mark, so "once per editing session" falls out
+   * naturally: opening a file reads it, so a later reopen backs up again.
+   */
+  private readonly backedUp = new Set<string>();
+
   constructor(
     private readonly registry: ConnectionRegistry,
     private readonly config: ConfigStore
   ) {}
 
-  private async sftpFor(serverName: string): Promise<SshSftp> {
+  private async connFor(serverName: string): Promise<SshConnection> {
     const server = this.config.config.servers.find(s => s.name === serverName);
     if (!server) {
       throw vscode.FileSystemError.FileNotFound(`server '${serverName}' not in config`);
     }
-    const conn = await this.registry.ensure(server);
-    return conn.sftp;
+    return this.registry.ensure(server);
+  }
+
+  private async sftpFor(serverName: string): Promise<SshSftp> {
+    return (await this.connFor(serverName)).sftp;
+  }
+
+  /**
+   * Copy the current remote content aside before an editor save
+   * overwrites it, honouring `safety.autoBackup` exactly as the upload
+   * paths do — saving a file from the editor is an upload, so it obeys
+   * the same `upload` verb rather than introducing a switch of its own.
+   *
+   * Throws on failure, which aborts the save. That matches every other
+   * backed-up path: a safety net that silently lets the write through
+   * when it fails is worse than no net, because the operator is relying
+   * on it.
+   */
+  private async backupBeforeOverwrite(
+    serverName: string,
+    remotePath: string,
+    uri: vscode.Uri
+  ): Promise<void> {
+    const cfg = this.config.config.safety.autoBackup;
+    const cmd = buildSftpBackupCommand(remotePath, cfg);
+    // Null when auto-backup is off, has no backupDir, doesn't list
+    // `upload`, or the target IS the backup dir. Deliberately does NOT
+    // mark the URI: enabling auto-backup mid-session then applies from
+    // the very next save.
+    if (!cmd) return;
+    const conn = await this.connFor(serverName);
+    const r = await runRemoteCommand(conn, cmd, { timeoutMs: 30_000 });
+    if (r.exitCode !== 0) {
+      const detail = r.stderr.trim() || r.stdout.trim() || `exit ${r.exitCode}`;
+      throw new Error(
+        `Auto-backup of ${remotePath} failed: ${detail} (backupDir: ${cfg.backupDir})` +
+        ' — the file was NOT saved'
+      );
+    }
+    this.backedUp.add(uri.toString());
+    log.info(`FSP auto-backed-up ${serverName}:${remotePath} before editor save`);
   }
 
   watch(_uri: vscode.Uri, _options: { recursive: boolean; excludes: readonly string[] }): vscode.Disposable {
@@ -141,6 +195,9 @@ export class SshFileSystemProvider implements vscode.FileSystemProvider, vscode.
     const sftp = await this.sftpFor(serverName);
     try {
       const buf = await sftp.readFile(remotePath);
+      // A fresh read starts a fresh editing session, so the next save
+      // earns a backup again (see `backedUp`).
+      this.backedUp.delete(uri.toString());
       try {
         const stat = await sftp.stat(remotePath);
         this.lastSeenMtime.set(uri.toString(), stat.mtime);
@@ -200,6 +257,12 @@ export class SshFileSystemProvider implements vscode.FileSystemProvider, vscode.
       }
     }
 
+    // After the conflict guard, before the bytes land: an overwrite the
+    // operator has just confirmed is still an overwrite.
+    if (existed && !this.backedUp.has(uri.toString())) {
+      await this.backupBeforeOverwrite(serverName, remotePath, uri);
+    }
+
     try {
       await sftp.writeFile(remotePath, Buffer.from(content));
       // Update our snapshot so the next save round-trip starts clean.
@@ -235,6 +298,7 @@ export class SshFileSystemProvider implements vscode.FileSystemProvider, vscode.
         await sftp.unlink(remotePath);
       }
       this.lastSeenMtime.delete(uri.toString());
+      this.backedUp.delete(uri.toString());
       this.emitter.fire([{ type: vscode.FileChangeType.Deleted, uri }]);
     } catch (err) {
       throw mapError(err, uri, 'delete');

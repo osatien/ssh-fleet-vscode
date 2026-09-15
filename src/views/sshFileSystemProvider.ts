@@ -110,39 +110,42 @@ export class SshFileSystemProvider implements vscode.FileSystemProvider, vscode.
   }
 
   /**
-   * Copy the current remote content aside before an editor save
-   * overwrites it, honouring `safety.autoBackup` exactly as the upload
-   * paths do — saving a file from the editor is an upload, so it obeys
-   * the same `upload` verb rather than introducing a switch of its own.
+   * Copy the current remote content aside before this provider destroys
+   * it, honouring `safety.autoBackup` exactly as the command paths do.
    *
-   * Throws on failure, which aborts the save. That matches every other
-   * backed-up path: a safety net that silently lets the write through
-   * when it fails is worse than no net, because the operator is relying
-   * on it.
+   * `verb` is the `autoBackup.commands` entry that gates it: a save over
+   * an SFTP channel is an `upload`, deleting through the file explorer
+   * is an `rm`. Returns whether a backup actually ran — false means
+   * auto-backup is off or doesn't cover this verb, which the caller must
+   * NOT record as "already backed up".
+   *
+   * Throws on failure, which aborts the operation. That matches every
+   * other backed-up path: a safety net that silently lets the write
+   * through when it fails is worse than no net, because the operator is
+   * relying on it.
    */
-  private async backupBeforeOverwrite(
+  private async runAutoBackup(
     serverName: string,
     remotePath: string,
-    uri: vscode.Uri
-  ): Promise<void> {
+    verb: 'upload' | 'rm',
+    failureSuffix: string
+  ): Promise<boolean> {
     const cfg = this.config.config.safety.autoBackup;
-    const cmd = buildSftpBackupCommand(remotePath, cfg);
-    // Null when auto-backup is off, has no backupDir, doesn't list
-    // `upload`, or the target IS the backup dir. Deliberately does NOT
-    // mark the URI: enabling auto-backup mid-session then applies from
-    // the very next save.
-    if (!cmd) return;
+    const cmd = buildSftpBackupCommand(remotePath, cfg, undefined, verb);
+    // Null when auto-backup is off, has no backupDir, doesn't list this
+    // verb, or the target IS the backup dir.
+    if (!cmd) return false;
     const conn = await this.connFor(serverName);
     const r = await runRemoteCommand(conn, cmd, { timeoutMs: 30_000 });
     if (r.exitCode !== 0) {
       const detail = r.stderr.trim() || r.stdout.trim() || `exit ${r.exitCode}`;
       throw new Error(
         `Auto-backup of ${remotePath} failed: ${detail} (backupDir: ${cfg.backupDir})` +
-        ' — the file was NOT saved'
+        ` — ${failureSuffix}`
       );
     }
-    this.backedUp.add(uri.toString());
-    log.info(`FSP auto-backed-up ${serverName}:${remotePath} before editor save`);
+    log.info(`FSP auto-backed-up ${serverName}:${remotePath} before ${verb}`);
+    return true;
   }
 
   watch(_uri: vscode.Uri, _options: { recursive: boolean; excludes: readonly string[] }): vscode.Disposable {
@@ -260,7 +263,13 @@ export class SshFileSystemProvider implements vscode.FileSystemProvider, vscode.
     // After the conflict guard, before the bytes land: an overwrite the
     // operator has just confirmed is still an overwrite.
     if (existed && !this.backedUp.has(uri.toString())) {
-      await this.backupBeforeOverwrite(serverName, remotePath, uri);
+      // Marked only when a backup really ran: a skipped one must not
+      // count, or enabling auto-backup mid-session would appear to do
+      // nothing until the file is reopened.
+      const ran = await this.runAutoBackup(
+        serverName, remotePath, 'upload', 'the file was NOT saved'
+      );
+      if (ran) this.backedUp.add(uri.toString());
     }
 
     try {
@@ -286,8 +295,22 @@ export class SshFileSystemProvider implements vscode.FileSystemProvider, vscode.
   async delete(uri: vscode.Uri, options: { recursive: boolean }): Promise<void> {
     const { serverName, remotePath } = parseUri(uri);
     const sftp = await this.sftpFor(serverName);
+
+    let s: SftpStat;
     try {
-      const s = await sftp.stat(remotePath);
+      s = await sftp.stat(remotePath);
+    } catch (err) {
+      throw mapError(err, uri, 'delete');
+    }
+
+    // Deleting is the least reversible thing this provider does, so the
+    // net applies regardless of the file's editing history — unlike a
+    // save there is no "already backed up this session" to lean on, and
+    // the content may have changed since that backup was taken.
+    // `cp -a` in the backup command covers directories too.
+    await this.runAutoBackup(serverName, remotePath, 'rm', 'nothing was deleted');
+
+    try {
       if (s.isDirectory) {
         if (!options.recursive) {
           await sftp.rmdir(remotePath);

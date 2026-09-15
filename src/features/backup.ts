@@ -28,11 +28,16 @@ export function buildSftpBackupCommand(
   cfg: AutoBackupConfig,
   /** Shared per-operation UTC stamp — pass the SAME value for every
    *  server in one fan-out so the copies are named identically. */
-  stamp: string = utcStamp()
+  stamp: string = utcStamp(),
+  /** Which `autoBackup.commands` verb gates this backup. Writing over an
+   *  SFTP channel is an upload; removing a file through the file
+   *  explorer is an `rm`, and an operator who listed only one of them
+   *  meant only one of them. */
+  verb: string = 'upload'
 ): string | null {
   // No backupDir configured → nothing to back up INTO. Schema refuses
   // `enabled: true` without one, so this is belt-and-braces.
-  if (!cfg.enabled || !cfg.backupDir || !cfg.commands.includes('upload')) {
+  if (!cfg.enabled || !cfg.backupDir || !cfg.commands.includes(verb)) {
     return null;
   }
   const backupDir = cfg.backupDir.replace(/\/+$/, '');

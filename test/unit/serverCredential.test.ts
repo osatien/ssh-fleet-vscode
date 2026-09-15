@@ -138,3 +138,36 @@ describe('stampPasswordUpdate', () => {
     expect(server.last_password_update).toBe('2026-08-02');
   });
 });
+
+describe('awkward characters survive a write', () => {
+  // A password the extension writes but cannot read back would lock the
+  // operator out of their own server, and the damage is invisible until
+  // the next connect. Quoting is the yaml library's job — this pins that
+  // we let it do that job (never hand-assembling the line ourselves).
+  const NASTY = [
+    ["a single quote", "ab'cd"],
+    ['a backslash', 'ab\\cd'],
+    ['a backslash-n that must NOT become a newline', 'ab\\ncd'],
+    ['a double quote', 'ab"cd'],
+    ['a dollar sign', 'ab$LITERALcd'],
+    ['every troublesome character at once', '\'"\\$`|>&#: '],
+    ['a leading dash, which YAML reads as a list item', '-starts-with-dash'],
+    ['a colon-space, which YAML reads as a mapping', 'key: value'],
+    ['a lone hash, which YAML reads as a comment', 'pw #1']
+  ] as const;
+
+  for (const [label, password] of NASTY) {
+    it(`round-trips ${label}`, async () => {
+      await write(PLAINTEXT);
+      await setPlaintextPassword(cfg, 'web-01', password);
+      expect((await firstAuth()).password).toBe(password);
+    });
+  }
+
+  it('round-trips through a flat entry too', async () => {
+    await write('servers:\n  - host: h\n    username: svc\n    password: old\n');
+    await setPlaintextPassword(cfg, 'h', "a'b\\c\"d");
+    const server = ((await parsed()).servers as Record<string, unknown>[])[0];
+    expect(server.password).toBe("a'b\\c\"d");
+  });
+});

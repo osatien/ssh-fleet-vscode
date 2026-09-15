@@ -3,6 +3,18 @@
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.13.0] — 2026-09-14
+
+### Added
+- **Auto-backup now covers deleting a remote file from the file explorer.** Deletes are gated by `rm` in `autoBackup.commands` while editor saves stay gated by `upload`, and a delete always backs up rather than reusing the once-per-session copy a save would.
+- **Copy Selected Hosts to Clipboard** is now on a server row's right-click menu, not only the view title and Command Palette.
+
+### Changed
+- **Task file selection is remembered per config.** Each `config/*.yml` keeps its own set of ticked `tasks/*.yml` files and its own "load this config's inline tasks" toggle, so switching configs swaps the task library along with the servers. An existing selection carries over to whichever config loads first; a config opened for the first time starts with nothing ticked.
+
+### Fixed
+- Turning auto-backup on mid-session now applies from the next editor save. A skipped backup was recorded as though it had run, so the file had to be reopened first.
+
 ## [0.12.0] — 2026-08-19
 
 ### Added

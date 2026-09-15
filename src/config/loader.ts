@@ -247,6 +247,10 @@ export async function loadConfig(
  *  config loader sees the persisted task-file selection without ConfigStore
  *  needing to import PrefsStore directly. */
 export interface TaskFileSelectionProvider {
+  /** Told the basename of the config about to load, before either getter
+   *  is read. The selection is stored per config, so without this the
+   *  getters would answer for the config that was active a moment ago. */
+  setActiveConfig(name: string | undefined): void;
   selectedTaskFiles(): string[];
   includeActiveConfigTasks(): boolean;
 }
@@ -302,6 +306,17 @@ export class ConfigStore implements vscode.Disposable {
    */
   async reload(): Promise<boolean> {
     try {
+      // Resolve the active config before reading the task-file selection.
+      // Selections are stored per config, so on a config switch the
+      // provider has to be pointed at the incoming config first —
+      // otherwise the outgoing config's task files would be loaded and
+      // then corrected by a second reload.
+      if (this.taskSelection) {
+        const activeConfigPath = await this.workspace.resolveActiveConfig();
+        this.taskSelection.setActiveConfig(
+          activeConfigPath ? path.basename(activeConfigPath) : undefined
+        );
+      }
       const allowed = this.taskSelection
         ? new Set(this.taskSelection.selectedTaskFiles())
         : undefined;

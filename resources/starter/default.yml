@@ -196,10 +196,12 @@ safety:
   # same-named files from different directories never collide and the
   # restore path is obvious. Directories are copied recursively (cp -a).
   # Covers destructive commands, uploads, server-to-server copies, and
-  # saving a remote file opened in the editor. Editor saves back up once
-  # per editing session rather than on every Ctrl+S, so what survives is
-  # the content as it stood before you started editing (re-opening the
-  # file starts a new session, and earns a new backup).
+  # remote files saved or deleted through the editor. Editor saves back
+  # up once per editing session rather than on every Ctrl+S, so what
+  # survives is the content as it stood before you started editing
+  # (re-opening the file starts a new session, and earns a new backup);
+  # deletes always back up. The `commands` list below decides which
+  # applies: saving obeys 'upload', deleting obeys 'rm'.
   # Clean old backups with: find <backupDir> -mtime +30 -delete
   # OFF by default because
   # backupDir has to actually exist on every remote (the SSH user must

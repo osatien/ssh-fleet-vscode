@@ -58,13 +58,20 @@ class TaskNode extends vscode.TreeItem {
  */
 class TaskFileGroupNode extends vscode.TreeItem {
   readonly kind = 'task-file-group' as const;
-  constructor(activeCount: number, totalCount: number) {
+  constructor(activeCount: number, totalCount: number, configName?: string) {
     super('Task Files', vscode.TreeItemCollapsibleState.Collapsed);
     this.description = totalCount === 0
       ? '(none in tasks/)'
       : activeCount === 0
         ? '(none active)'
         : `${activeCount} of ${totalCount} active`;
+    // Spell out that ticks are remembered per config — otherwise the boxes
+    // appear to reset themselves whenever the operator switches config.
+    this.tooltip = new vscode.MarkdownString(
+      configName
+        ? `Which task files load for **${configName}**.\n\nEach config remembers its own ticks.`
+        : 'Which task files load. Each config remembers its own ticks.'
+    );
     this.iconPath = new vscode.ThemeIcon('files');
     this.contextValue = 'task-file-group';
   }
@@ -268,7 +275,7 @@ export class TaskTreeProvider
       const filesActive = this.prefs.selectedTaskFiles.length
         + (this.prefs.includeActiveConfigTasks && showActiveConfigRow ? 1 : 0);
       const filesTotal = this.taskFiles.length + (showActiveConfigRow ? 1 : 0);
-      out.push(new TaskFileGroupNode(filesActive, filesTotal));
+      out.push(new TaskFileGroupNode(filesActive, filesTotal, this.activeConfigBasename()));
 
       // Bucket tasks by their source file; a task with no recorded source
       // (e.g. legacy load before sources existed) falls under "(unknown)".

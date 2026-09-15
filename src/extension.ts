@@ -76,6 +76,9 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<void> {
 
   const config = new ConfigStore(workspace);
   config.bindTaskFileSelection({
+    // Scopes the two getters below to whichever config is about to load,
+    // so each config remembers its own set of ticked task files.
+    setActiveConfig: name => prefs.setActiveConfigName(name),
     selectedTaskFiles: () => prefs.selectedTaskFiles,
     includeActiveConfigTasks: () => prefs.includeActiveConfigTasks
   });
@@ -244,6 +247,14 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<void> {
       lastIncludeConfigTasks = prefs.includeActiveConfigTasks;
       void config.reload();
     }
+  }));
+  // Re-baseline after every reload. The task-file selection is per config,
+  // so switching configs changes it legitimately — without this the
+  // listener above would read that as an operator toggle and fire a
+  // second, redundant reload.
+  ctx.subscriptions.push(config.onDidChange(() => {
+    lastTaskFilesKey = prefs.selectedTaskFiles.join('|');
+    lastIncludeConfigTasks = prefs.includeActiveConfigTasks;
   }));
 
   // Track cwd state across connection lifecycle: probe `pwd` on connect so

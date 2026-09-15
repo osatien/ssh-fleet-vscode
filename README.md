@@ -67,12 +67,12 @@ The published VSIX works on macOS / Linux / Windows from the same artifact — n
 | **Drag-and-drop upload** | Drop files or folders onto the **Servers** tree to upload them to the ticked servers. A confirmation names the destination and the target servers first. Folders are packed to `.tar.gz` locally and can be extracted on arrival; existing files and directories are backed up first when `safety.autoBackup` is on. |
 | **Auto-reconnect** | TCP drops trigger 1s → 30s exponential-backoff reconnect (6 attempts). Explicit disconnect is honored. |
 | **Aliases** | YAML-defined aliases (`ll: "ls -ltrah"`) auto-installed in every shell on connect. |
-| **Auto-backup** | Before a destructive change, the extension copies the target to `$BACKUP_DIR/<original path>.<timestamp>` — the backup tree mirrors the real tree, so restore paths are obvious and same-named files never collide. Covers destructive commands (`rm`, `mv`, `cp`, `sed -i`, `> /path/file`), uploads, server-to-server copies, and **saving a remote file from the editor**. Editor saves back up once per editing session, not once per Ctrl+S, so the copy that survives is the content as it was before you started. Wildcards skipped with a warning. Requires `safety.autoBackup.backupDir` to be set; there is no default. |
+| **Auto-backup** | Before a destructive change, the extension copies the target to `$BACKUP_DIR/<original path>.<timestamp>` — the backup tree mirrors the real tree, so restore paths are obvious and same-named files never collide. Covers destructive commands (`rm`, `mv`, `cp`, `sed -i`, `> /path/file`), uploads, server-to-server copies, and remote files **saved or deleted through the editor**. Editor saves back up once per editing session, not once per Ctrl+S, so the copy that survives is the content as it was before you started; deletes always back up. Which of the two applies follows `commands`: saving obeys `upload`, deleting obeys `rm`. Wildcards skipped with a warning. Requires `safety.autoBackup.backupDir` to be set; there is no default. |
 | **Dest-check** | Before `cp` / `mv` / `tee` / `>` runs, the extension stats the destination path on every target server; if it already exists, a modal asks for explicit overwrite confirmation (skipped per-server when the path is missing). |
 | **Safety patterns** | Glob-pattern server tags (`*prod*` → label `PROD` color `#dc2626`). Renders as a colored emoji badge in the TreeView. Modal confirmation before any destructive command on a tagged server. |
 | **Bookmarks** | Saved remote paths, available via QuickPick to insert into the active SSH terminal. |
 | **Command history** | Per-server history in `globalState`. "Run From History…" QuickPick filters by server, dates, and content. |
-| **Standalone task files** | Drop `*.yml` files into `<workdir>/tasks/` (the working-directory you set during the first-run wizard). Auto-loaded; same-name tasks override the active config's inline `tasks:` block. The Tasks tree groups rows by source file so you can see which file a task came from at a glance. |
+| **Standalone task files** | Drop `*.yml` files into `<workdir>/tasks/` (the working-directory you set during the first-run wizard). Tick the ones you want under **Task Files** in the Tasks tree; same-name tasks override the active config's inline `tasks:` block. Each config remembers its own ticks, so switching configs brings back the task files you last used with it. The Tasks tree groups rows by source file so you can see which file a task came from at a glance. |
 | **Authentication** | Public key (with passphrase via SecretStorage), password (via SecretStorage), SSH agent (`SSH_AUTH_SOCK`), and **keyboard-interactive** for 2FA / Duo / SecurID / PAM-challenge servers. |
 | **Host-key verification** | Trust-on-first-use prompt on first connect; refuses connection if the fingerprint changes (defends against MITM). Manage trusted hosts via the **Manage Known Hosts…** command. |
 
@@ -165,6 +165,32 @@ servers:
   - "deploy@web-01.example.com"
   - "deploy@web-02.example.com:2222"
 ```
+
+### Passwords with awkward characters
+
+Easiest route: right-click the server → **Update Credential…** and paste it
+into the input box — quoting is handled for you, and you can send it
+straight to the OS keychain.
+
+Hand-editing the YAML instead, **use single quotes and double any `'`**:
+
+```yaml
+password: 'ab1''cd\ef2'      # the password is  ab1'cd\ef2
+```
+
+Single-quoted YAML has no escape sequences, so a backslash is just a
+backslash — including at the end of the password. Double quotes are the
+trap: there, `\e` `\n` `\t` `\0` are valid escapes that silently turn into
+control characters, so `"ab1'cd\ef2"` loads without complaint as a
+password containing an ESC byte, and you see only a failed login. Write
+`\\` for every backslash if you do use double quotes.
+
+Note that `$NAME` is substituted from your own environment whatever the
+quoting (see below), so a literal `$` followed by letters needs the
+keychain rather than the config file. Leaving
+`settings.plaintextPasswords` at its `migrate` default takes care of that
+on its own: the password moves to the keychain on the next load and stops
+going through YAML entirely.
 
 ### Environment variables in the config
 
@@ -286,10 +312,20 @@ tasks:
     timeout: 5
 ```
 
+A file in `tasks/` only loads once you tick it under **Task Files** in the Tasks
+tree (or via **Select Task Files…**). The same row lets you untick the active
+config's own `tasks:` block when you'd rather drive everything from the library.
+
 Override hierarchy (last wins by task name):
 
 1. `tasks:` block in the active config (`<workdir>/config/<active>.yml`)
 2. `<workdir>/tasks/*.yml` (task library)
+
+**Ticks are saved per config.** A `prod.yml` config that runs `rollback.yml` and
+a `lab.yml` config that runs `scratch.yml` each keep their own set, and
+**Switch Active Config…** swaps the loaded task files along with the servers. A
+config you've never opened before starts with no task files ticked and its own
+inline `tasks:` block loading.
 
 The TreeView and Run Task command auto-refresh when you add, edit, or delete a task file.
 

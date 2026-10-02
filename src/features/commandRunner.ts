@@ -51,16 +51,24 @@ export async function dispatchCommand(
 
     const markerHex = crypto.randomBytes(4).toString('hex');
     const marker = `__SSH_FLEET_DONE__${markerHex}__`;
-    const wrappedCommand = `${commandWithEnv}; echo "__SSH_FLEET"'_DONE__${markerHex}__'$?`;
+
+    const showEcho = server.showInitialCommand ?? ctx.config.config.settings.showInitialCommand ?? true;
+    let echoStripped = showEcho;
+    let startMarkerOutput = '';
+    let wrappedCommand: string;
+
+    if (!showEcho) {
+      const startMarkerHex = crypto.randomBytes(4).toString('hex');
+      startMarkerOutput = `__SSH_FLEET_START__${startMarkerHex}__`;
+      wrappedCommand = ` echo "__SSH_FLEET"'_START__${startMarkerHex}__'; ${commandWithEnv}; echo "__SSH_FLEET"'_DONE__${markerHex}__'$?`;
+    } else {
+      wrappedCommand = ` ${commandWithEnv}; echo "__SSH_FLEET"'_DONE__${markerHex}__'$?`;
+    }
 
     const start = Date.now();
     let exitCode: number | null = null;
     let timedOut = false;
     let accumulator = '';
-
-    const showEcho = server.showInitialCommand ?? ctx.config.config.settings.showInitialCommand ?? true;
-    let echoStripped = showEcho;
-    let preEchoBuffer = '';
 
     const sub = pty.onDidWrite(chunk => {
       if (exitCode !== null) return; // Already finished
@@ -68,11 +76,16 @@ export async function dispatchCommand(
       
       let chunkToEmit = chunk;
       if (!echoStripped) {
-        preEchoBuffer += chunk;
-        const nlMatch = preEchoBuffer.match(/\r\n|\n|\r/);
-        if (nlMatch) {
+        const markerIndex = accumulator.indexOf(startMarkerOutput);
+        if (markerIndex !== -1) {
           echoStripped = true;
-          chunkToEmit = preEchoBuffer.slice(nlMatch.index! + nlMatch[0].length);
+          let afterStart = accumulator.slice(markerIndex + startMarkerOutput.length);
+          if (afterStart.startsWith('\r\n')) {
+            afterStart = afterStart.slice(2);
+          } else if (afterStart.startsWith('\n') || afterStart.startsWith('\r')) {
+            afterStart = afterStart.slice(1);
+          }
+          chunkToEmit = afterStart;
         } else {
           chunkToEmit = '';
         }
@@ -135,7 +148,18 @@ export async function dispatchCommand(
     const markerHex = crypto.randomBytes(4).toString('hex');
     const marker = `__SSH_FLEET_DONE__${markerHex}__`;
     
-    const wrappedCommand = `${commandWithEnv}; echo "__SSH_FLEET"'_DONE__${markerHex}__'$?`;
+    const showEcho = server.showInitialCommand ?? ctx.config.config.settings.showInitialCommand ?? true;
+    let echoStripped = showEcho;
+    let startMarkerOutput = '';
+    let wrappedCommand: string;
+
+    if (!showEcho) {
+      const startMarkerHex = crypto.randomBytes(4).toString('hex');
+      startMarkerOutput = `__SSH_FLEET_START__${startMarkerHex}__`;
+      wrappedCommand = ` echo "__SSH_FLEET"'_START__${startMarkerHex}__'; ${commandWithEnv}; echo "__SSH_FLEET"'_DONE__${markerHex}__'$?`;
+    } else {
+      wrappedCommand = ` ${commandWithEnv}; echo "__SSH_FLEET"'_DONE__${markerHex}__'$?`;
+    }
 
     const start = Date.now();
     let exitCode: number | null = null;
@@ -160,10 +184,6 @@ export async function dispatchCommand(
       let pos = 0;
       let accumulator = '';
       const timeoutMs = opts.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : 0;
-      
-      const showEcho = server.showInitialCommand ?? ctx.config.config.settings.showInitialCommand ?? true;
-      let echoStripped = showEcho;
-      let preEchoBuffer = '';
 
       while (true) {
         if (timeoutMs > 0 && Date.now() - start > timeoutMs) {
@@ -185,11 +205,16 @@ export async function dispatchCommand(
 
             let chunkToEmit = chunk;
             if (!echoStripped) {
-              preEchoBuffer += chunk;
-              const nlMatch = preEchoBuffer.match(/\r\n|\n|\r/);
-              if (nlMatch) {
+              const markerIndex = accumulator.indexOf(startMarkerOutput);
+              if (markerIndex !== -1) {
                 echoStripped = true;
-                chunkToEmit = preEchoBuffer.slice(nlMatch.index! + nlMatch[0].length);
+                let afterStart = accumulator.slice(markerIndex + startMarkerOutput.length);
+                if (afterStart.startsWith('\r\n')) {
+                  afterStart = afterStart.slice(2);
+                } else if (afterStart.startsWith('\n') || afterStart.startsWith('\r')) {
+                  afterStart = afterStart.slice(1);
+                }
+                chunkToEmit = afterStart;
               } else {
                 chunkToEmit = '';
               }

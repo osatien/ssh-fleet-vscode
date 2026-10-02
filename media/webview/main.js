@@ -136,6 +136,10 @@ function dispatchExtMessage(msg) {
       removeAllChildren(outputElem);
       currentBlock = null;
       outputLog.length = 0;
+      // The DOM is empty now — the rendered-line counter must say so
+      // too, or the next trim pass sees thousands of phantom lines and
+      // immediately re-clears whatever renders next (blank console).
+      domLineCount = 0;
       // Drop any queued-but-unrendered messages too — they belong to the
       // run we're clearing. Section cache is a WeakMap keyed by block
       // elements; removed blocks GC their entries automatically.
@@ -393,6 +397,15 @@ function bindUI() {
   document.getElementById('btnRunCmd').onclick = sendCommand;
   cmdInput.addEventListener('keydown', onCmdKeydown);
   cmdInput.addEventListener('input', () => autoGrow(cmdInput));
+  // The ad-hoc unlock countdown is an IDLE timeout, not a hard deadline:
+  // any keystroke in the input while unlocked re-arms the full window,
+  // so the lock can never snap shut mid-composition. Only true
+  // inactivity (60s hands-off) re-locks. keydown rather than `input`
+  // because history recall (↑/↓) and Tab-completion change the value
+  // without firing an `input` event — they're activity all the same.
+  cmdInput.addEventListener('keydown', () => {
+    if (adhocUnlocked) resetAdhocCountdown();
+  });
 
   document.getElementById('btnToggleTs').onclick = () => {
     outputElem.classList.toggle('hide-ts');
@@ -420,6 +433,10 @@ function bindUI() {
     removeAllChildren(outputElem);
     currentBlock = null;
     outputLog.length = 0;
+    // Same reset discipline as the 'outputClear' message path: zero the
+    // rendered-line counter and drop queued-but-unrendered messages.
+    domLineCount = 0;
+    renderQueue.length = 0;
   };
   document.getElementById('btnCancelRun').onclick = () => {
     vscode.postMessage({ type: 'cancelRun' });
@@ -592,7 +609,7 @@ function bindUI() {
   outputElem.addEventListener('contextmenu', onOutputContextMenu);
 
   document.addEventListener('click', (ev) => {
-    if (!ctxMenu.contains(ev.target)) ctxMenu.classList.add('hidden');
+    if (!ctxMenu.contains(ev.target) && !(activeSubmenu && activeSubmenu.contains(ev.target))) hideCtxMenu();
     closeAllDropdowns(ev);
   });
 }
@@ -1075,6 +1092,9 @@ function getOrCreateServerSection(block, serverName) {
   section = document.createElement('div');
   section.className = 'server-section';
   section.dataset.server = serverName;
+  // Visual separation between consecutive server sections is pure CSS
+  // (`.server-section + .server-section::before` rule) — no extra DOM,
+  // nothing to leak into copied text.
 
   // Selection order = insertion order of state.cwdByServer keys (panel
   // builds it by iterating ctx.selection.servers, preserving config
@@ -1113,17 +1133,36 @@ function trimAndScroll() {
   // granularity is intentional — losing the oldest commands keeps the
   // session-recent context intact, matching the operator's "scrollback
   // for what I just ran" mental model.
+  //
+  // CRITICAL: never remove the block `currentBlock` still points at.
+  // renderMessageInDomCore keeps appending into that node — removing it
+  // detaches it from the document while the reference stays live, so
+  // every later line renders invisibly into the detached subtree.
+  // domLineCount keeps counting those phantom lines but block-removal
+  // can never reclaim them, so once the phantom total passes the cap
+  // EVERY trim clears the whole console → the "output area permanently
+  // blank until the panel is reopened" bug. For the single-giant-block
+  // case (tail -f) we trim the oldest LINES inside the live block
+  // instead, which was the cap's actual goal all along.
   while (domLineCount > MAX_DOM_LINES && outputElem.firstChild) {
-    const block = outputElem.firstChild;
-    domLineCount -= block.querySelectorAll('.line').length;
-    outputElem.removeChild(block);
+    const first = outputElem.firstChild;
+    if (first === currentBlock) {
+      const lines = first.querySelectorAll('.line');
+      const excess = Math.min(domLineCount - MAX_DOM_LINES, lines.length);
+      for (let i = 0; i < excess; i++) lines[i].remove();
+      domLineCount -= excess;
+      break; // nothing older than the live block remains
+    }
+    domLineCount -= countRenderedLines(first);
+    outputElem.removeChild(first);
   }
   // Belt-and-braces: keep the legacy block-count cap too, in case a
   // session has many tiny blocks (lots of one-line commands).
   while (outputElem.childElementCount > 5000) {
-    const block = outputElem.firstChild;
-    domLineCount -= block.querySelectorAll('.line').length;
-    outputElem.removeChild(block);
+    const first = outputElem.firstChild;
+    if (first === currentBlock) break;
+    domLineCount -= countRenderedLines(first);
+    outputElem.removeChild(first);
   }
   // Sole authority: sticky autoFollow. We deliberately do NOT also force
   // a scroll-to-bottom based on a "was within Npx of bottom" proximity
@@ -1136,6 +1175,17 @@ function trimAndScroll() {
   if (autoFollow) {
     forceScrollToBottom();
   }
+}
+
+/** Rendered `.line` count of a top-level child. The node may BE a line
+ *  itself (headers/info emitted while no cmd block is open render bare
+ *  at top level) — `querySelectorAll` matches descendants only, so
+ *  counting those as 0 on removal leaked phantom entries in
+ *  domLineCount forever (same blank-console failure mode as the
+ *  detached-currentBlock bug, just slower). */
+function countRenderedLines(node) {
+  if (node.classList && node.classList.contains('line')) return 1;
+  return node.querySelectorAll('.line').length;
 }
 
 function createCmdBlock(msg) {
@@ -1667,6 +1717,14 @@ function onOutputContextMenu(ev) {
   //   - "Navigate" group: cd / bookmark (cd is broadcast by design,
   //     bookmark is workspace-scoped)
   //   - Tab navigation at the bottom
+  // Destructive actions are collected separately and appended as the
+  // LAST section of the menu (below even the tab-switch items) — a
+  // fenced "danger zone" that can't sit adjacent to safe items.
+  const dangerItems = [];
+  // Lower-frequency operations get folded into an "Advanced ▸" submenu
+  // so the top level stays scannable — the common actions (open,
+  // download, cd, bookmark) should never need scrolling past.
+  const advancedItems = [];
   if (pathTarget && pathServer) {
     const selectedCount = state.selectedCount ?? 0;
     items.push({ kind: 'label', label: `${pathServer}:${pathTarget}` });
@@ -1688,13 +1746,6 @@ function onOutputContextMenu(ev) {
           : undefined,
         action: () => vscode.postMessage({ type: 'pathDownloadTar', server: pathServer, path: pathTarget })
       });
-      items.push({
-        label: 'Delete directory…',
-        danger: true,
-        action: () => {
-          vscode.postMessage({ type: 'pathDelete', server: pathServer, path: pathTarget, isDir: true });
-        }
-      });
       // ── On all selected (N) ── multi-server dir actions, gated on N>1.
       if (selectedCount > 1) {
         items.push({ kind: 'sep' });
@@ -1706,11 +1757,6 @@ function onOutputContextMenu(ev) {
             ? `Path too shallow (depth ${depth} < settings.archiveMinDepth ${minDepth})`
             : undefined,
           action: () => vscode.postMessage({ type: 'pathDownloadTarMany', path: pathTarget })
-        });
-        items.push({
-          label: 'Delete directory on all selected…',
-          danger: true,
-          action: () => vscode.postMessage({ type: 'pathDeleteMany', path: pathTarget, isDir: true })
         });
       }
       // ── Navigate ── cd is inherently broadcast to all selected
@@ -1739,6 +1785,52 @@ function onOutputContextMenu(ev) {
         label: 'Bookmark this directory',
         action: () => vscode.postMessage({ type: 'bookmarkAdd', path: pathTarget })
       });
+      // Two distinct destinations, so they get their own headers — four
+      // near-identical "Backup …" rows in a row were easy to mis-click.
+      advancedItems.push({ kind: 'group', label: 'Copy beside the original' });
+      advancedItems.push({
+        label: `On ${pathServer} — adds ${bakSuffixToday()}`,
+        action: () => vscode.postMessage({ type: 'pathBackup', server: pathServer, path: pathTarget })
+      });
+      if (selectedCount > 1) {
+        advancedItems.push({
+          label: `On all selected (${selectedCount}) — adds ${bakSuffixToday()}`,
+          action: () => vscode.postMessage({ type: 'pathBackupMany', path: pathTarget })
+        });
+      }
+      pushArchiveBackupItems(advancedItems, pathServer, pathTarget, selectedCount);
+      if (selectedCount > 1) {
+        advancedItems.push({ kind: 'sep' });
+        advancedItems.push({ kind: 'group', label: 'Copy to other servers' });
+        advancedItems.push({
+          label: `Replicate directory → other selected (${selectedCount - 1})… (exact copy)`,
+          action: () => vscode.postMessage({
+            type: 'pathSyncToSelected', server: pathServer, path: pathTarget, isDir: true, mode: 'replica'
+          })
+        });
+        advancedItems.push({
+          label: `Copy directory over → other selected (${selectedCount - 1})… (keep extra files)`,
+          action: () => vscode.postMessage({
+            type: 'pathSyncToSelected', server: pathServer, path: pathTarget, isDir: true, mode: 'merge'
+          })
+        });
+      }
+      // Scope is spelled out per delete item — in the danger zone they
+      // sit outside their "On {server}" / "On all selected" headers.
+      dangerItems.push({
+        label: `Delete directory on ${pathServer}…`,
+        danger: true,
+        action: () => {
+          vscode.postMessage({ type: 'pathDelete', server: pathServer, path: pathTarget, isDir: true });
+        }
+      });
+      if (selectedCount > 1) {
+        dangerItems.push({
+          label: `Delete directory on all selected (${selectedCount})…`,
+          danger: true,
+          action: () => vscode.postMessage({ type: 'pathDeleteMany', path: pathTarget, isDir: true })
+        });
+      }
     } else {
       // File or unknown — extension stat() picks file-open vs cd at runtime.
       // ── On {server} ──
@@ -1752,13 +1844,20 @@ function onOutputContextMenu(ev) {
         label: 'Download…',
         action: () => vscode.postMessage({ type: 'pathDownload', server: pathServer, path: pathTarget })
       });
-      items.push({
-        label: 'Delete file…',
-        danger: true,
-        action: () => {
-          vscode.postMessage({ type: 'pathDelete', server: pathServer, path: pathTarget, isDir: false });
-        }
+      // Two distinct destinations, so they get their own headers — four
+      // near-identical "Backup …" rows in a row were easy to mis-click.
+      advancedItems.push({ kind: 'group', label: 'Copy beside the original' });
+      advancedItems.push({
+        label: `On ${pathServer} — adds ${bakSuffixToday()}`,
+        action: () => vscode.postMessage({ type: 'pathBackup', server: pathServer, path: pathTarget })
       });
+      if (selectedCount > 1) {
+        advancedItems.push({
+          label: `On all selected (${selectedCount}) — adds ${bakSuffixToday()}`,
+          action: () => vscode.postMessage({ type: 'pathBackupMany', path: pathTarget })
+        });
+      }
+      pushArchiveBackupItems(advancedItems, pathServer, pathTarget, selectedCount);
       // ── On all selected (N) ── only when N > 1 to avoid clutter.
       // Extension owns the modal confirms for these — see :se /
       // pathDownloadMany / pathDeleteMany handlers.
@@ -1772,11 +1871,6 @@ function onOutputContextMenu(ev) {
         items.push({
           label: 'Download from all selected…',
           action: () => vscode.postMessage({ type: 'pathDownloadMany', path: pathTarget })
-        });
-        items.push({
-          label: 'Delete on all selected…',
-          danger: true,
-          action: () => vscode.postMessage({ type: 'pathDeleteMany', path: pathTarget, isDir: false })
         });
       }
       // ── Navigate ──
@@ -1796,6 +1890,30 @@ function onOutputContextMenu(ev) {
         label: 'Bookmark containing directory',
         action: () => vscode.postMessage({ type: 'bookmarkAdd', path: fileParent })
       });
+      if (selectedCount > 1) {
+        advancedItems.push({ kind: 'sep' });
+        advancedItems.push({ kind: 'group', label: 'Copy to other servers' });
+        advancedItems.push({
+          label: `Copy this file → other selected (${selectedCount - 1})…`,
+          action: () => vscode.postMessage({
+            type: 'pathSyncToSelected', server: pathServer, path: pathTarget, isDir: false, mode: 'merge'
+          })
+        });
+      }
+      dangerItems.push({
+        label: `Delete file on ${pathServer}…`,
+        danger: true,
+        action: () => {
+          vscode.postMessage({ type: 'pathDelete', server: pathServer, path: pathTarget, isDir: false });
+        }
+      });
+      if (selectedCount > 1) {
+        dangerItems.push({
+          label: `Delete file on all selected (${selectedCount})…`,
+          danger: true,
+          action: () => vscode.postMessage({ type: 'pathDeleteMany', path: pathTarget, isDir: false })
+        });
+      }
     }
   }
   // Tab switch goes at the bottom — a low-frequency contextual nav.
@@ -1816,6 +1934,18 @@ function onOutputContextMenu(ev) {
     }
   }
 
+  if (advancedItems.length > 0) {
+    items.push({ kind: 'sep' });
+    items.push({ kind: 'submenu', label: 'Advanced', items: advancedItems });
+  }
+
+  // Danger zone renders dead last, below everything including tab nav.
+  if (dangerItems.length > 0) {
+    items.push({ kind: 'sep' });
+    items.push({ kind: 'group', label: '⚠ Danger zone', danger: true });
+    items.push(...dangerItems);
+  }
+
   showCtxMenu(ev.clientX, ev.clientY, items);
 }
 
@@ -1827,44 +1957,114 @@ function findClosestLine(node) {
   return null;
 }
 
-function showCtxMenu(x, y, items) {
-  removeAllChildren(ctxMenu);
-  for (const it of items) {
-    if (it.kind === 'sep') {
-      const sep = document.createElement('div');
-      sep.className = 'ctx-sep';
-      ctxMenu.appendChild(sep);
-    } else if (it.kind === 'label') {
-      const label = document.createElement('div');
-      label.className = 'ctx-label';
-      label.textContent = it.label;
-      ctxMenu.appendChild(label);
-    } else if (it.kind === 'group') {
-      // Section header — like ctx-label but smaller and dimmed, used to
-      // declare scope for the items below ("On {server}" vs "On all
-      // selected"). Helps the operator see at a glance which actions
-      // affect one host vs all of them.
-      const g = document.createElement('div');
-      g.className = 'ctx-group';
-      g.textContent = it.label;
-      ctxMenu.appendChild(g);
-    } else {
-      const btn = document.createElement('button');
-      btn.className = 'ctx-item' + (it.danger ? ' danger' : '');
-      btn.textContent = it.label;
-      if (it.title) btn.title = it.title;
-      if (it.disabled) {
-        btn.disabled = true;
-        btn.classList.add('disabled');
-      } else {
-        btn.onclick = () => {
-          ctxMenu.classList.add('hidden');
-          it.action();
-        };
-      }
-      ctxMenu.appendChild(btn);
-    }
+/** The one open submenu panel, if any — body-level so it can't be
+ *  clipped by the (scrollable) menu it belongs to. */
+let activeSubmenu = null;
+
+function closeSubmenu() {
+  if (activeSubmenu) {
+    activeSubmenu.remove();
+    activeSubmenu = null;
   }
+}
+
+/** Hide the context menu and any submenu it opened. Every dismissal
+ *  path goes through here so a body-level panel can never outlive its
+ *  parent menu. */
+function hideCtxMenu() {
+  ctxMenu.classList.add('hidden');
+  closeSubmenu();
+}
+
+/** Render one menu entry into `container`. Recursive: a `submenu` entry
+ *  renders its children into a body-level panel shown on hover. */
+function appendCtxItem(container, it) {
+  if (it.kind === 'sep') {
+    const sep = document.createElement('div');
+    sep.className = 'ctx-sep';
+    container.appendChild(sep);
+    return;
+  }
+  if (it.kind === 'label') {
+    const label = document.createElement('div');
+    label.className = 'ctx-label';
+    label.textContent = it.label;
+    container.appendChild(label);
+    return;
+  }
+  if (it.kind === 'group') {
+    // Section header — like ctx-label but smaller and dimmed, used to
+    // declare scope for the items below ("On {server}" vs "On all
+    // selected"). Helps the operator see at a glance which actions
+    // affect one host vs all of them.
+    const g = document.createElement('div');
+    g.className = 'ctx-group' + (it.danger ? ' danger-zone' : '');
+    g.textContent = it.label;
+    container.appendChild(g);
+    return;
+  }
+  if (it.kind === 'submenu') {
+    const trigger = document.createElement('button');
+    trigger.className = 'ctx-item ctx-submenu-trigger';
+    trigger.textContent = it.label;
+    let closeTimer = null;
+    const open = () => {
+      if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+      closeSubmenu();
+      // The panel lives on document.body, NOT inside the menu: the menu
+      // scrolls when it's taller than the window, and a scroll container
+      // clips anything positioned outside it. Fixed positioning against
+      // the trigger's rect also lets the panel flip left / ride up
+      // without fighting the parent's own edge-flipping.
+      const panel = document.createElement('div');
+      panel.className = 'ctx-submenu';
+      for (const sub of it.items) appendCtxItem(panel, sub);
+      document.body.appendChild(panel);
+      activeSubmenu = panel;
+      const t = trigger.getBoundingClientRect();
+      panel.style.left = `${t.right}px`;
+      panel.style.top = `${t.top - 4}px`;
+      const r = panel.getBoundingClientRect();
+      if (r.right > window.innerWidth) {
+        panel.style.left = `${Math.max(4, t.left - r.width)}px`;
+      }
+      if (r.bottom > window.innerHeight) {
+        panel.style.top = `${Math.max(4, window.innerHeight - r.height - 4)}px`;
+      }
+      // Keep it open while the pointer is inside it; closing is deferred
+      // so the diagonal trip from the row to the panel doesn't kill it.
+      panel.onmouseenter = () => { if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; } };
+      panel.onmouseleave = () => { closeTimer = setTimeout(closeSubmenu, 150); };
+    };
+    trigger.onmouseenter = open;
+    trigger.onmouseleave = () => { closeTimer = setTimeout(closeSubmenu, 150); };
+    trigger.onclick = ev => {
+      ev.stopPropagation();
+      if (activeSubmenu) closeSubmenu(); else open();
+    };
+    container.appendChild(trigger);
+    return;
+  }
+  const btn = document.createElement('button');
+  btn.className = 'ctx-item' + (it.danger ? ' danger' : '');
+  btn.textContent = it.label;
+  if (it.title) btn.title = it.title;
+  if (it.disabled) {
+    btn.disabled = true;
+    btn.classList.add('disabled');
+  } else {
+    btn.onclick = () => {
+      hideCtxMenu();
+      it.action();
+    };
+  }
+  container.appendChild(btn);
+}
+
+function showCtxMenu(x, y, items) {
+  closeSubmenu();
+  removeAllChildren(ctxMenu);
+  for (const it of items) appendCtxItem(ctxMenu, it);
   ctxMenu.style.left = `${x}px`;
   ctxMenu.style.top = `${y}px`;
   ctxMenu.classList.remove('hidden');
@@ -2474,6 +2674,40 @@ function dirOf(p) {
   if (!p.startsWith('/')) return '/';
   const i = p.lastIndexOf('/');
   return i <= 0 ? '/' : p.slice(0, i);
+}
+
+/** Today's backup suffix for menu labels, e.g. ".bak20260729". LOCAL
+ *  date (not toISOString/UTC) so the label matches the name the
+ *  extension host actually creates — see panel.ts backupDestFor. */
+/** The "archive into <backupDir>" rows of the Advanced submenu. Kept in
+ *  their own labelled group: they sit next to the same-directory copy
+ *  actions, whose labels differ only by destination, and four adjacent
+ *  near-identical "Backup …" rows were easy to mis-click. Emitted only
+ *  when safety.autoBackup.backupDir is actually configured. */
+function pushArchiveBackupItems(items, server, target, selectedCount) {
+  if (!state.backupDir) return;
+  items.push({ kind: 'sep' });
+  items.push({ kind: 'group', label: `Archive into ${state.backupDir}` });
+  items.push({
+    label: `On ${server}`,
+    action: () => vscode.postMessage({
+      type: 'pathBackupToDir', server, path: target, many: false
+    })
+  });
+  if (selectedCount > 1) {
+    items.push({
+      label: `On all selected (${selectedCount})`,
+      action: () => vscode.postMessage({
+        type: 'pathBackupToDir', server, path: target, many: true
+      })
+    });
+  }
+}
+
+function bakSuffixToday() {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `.bak${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`;
 }
 
 function basenameOf(p) {

@@ -31,13 +31,16 @@ export async function dispatchCommand(
   }
 
   if (runnerBackend === 'vscode-terminal') {
-    let terminal = ctx.terminals.get(server.name);
+    let terms = ctx.terminals.get(server.name);
+    let terminal = terms && terms.length > 0 ? terms[terms.length - 1] : undefined;
     if (!terminal) {
       await cmdOpenTerminal(ctx, { serverName: server.name });
       await new Promise(resolve => setTimeout(resolve, 1500));
-      terminal = ctx.terminals.get(server.name);
+      terms = ctx.terminals.get(server.name);
+      terminal = terms && terms.length > 0 ? terms[terms.length - 1] : undefined;
     }
-    const pty = ctx.ptys.get(server.name);
+    const ptys = ctx.ptys.get(server.name);
+    const pty = ptys && ptys.length > 0 ? ptys[ptys.length - 1] : undefined;
     if (!terminal || !pty) {
       return {
         exitCode: 1,

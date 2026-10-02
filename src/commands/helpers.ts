@@ -70,8 +70,9 @@ export function enforceServerCap(
 /**
  * Pop a multi-select QuickPick listing every `*.yml` / `*.yaml` file in
  * `<workspace>/tasks/`, with the persisted selection pre-checked. The chosen
- * subset is saved to PrefsStore; ConfigStore reloads to pick up the change.
- * Defaults to nothing selected — operator opts in per file.
+ * subset is saved to PrefsStore against the active config; ConfigStore reloads
+ * to pick up the change. Defaults to nothing selected — operator opts in per
+ * file, per config.
  */
 export async function cmdSelectTaskFiles(ctx: CommandContext): Promise<void> {
   const dir = ctx.workspace.tasksDir();
@@ -94,10 +95,13 @@ export async function cmdSelectTaskFiles(ctx: CommandContext): Promise<void> {
     return;
   }
   const selected = new Set(ctx.prefs.selectedTaskFiles);
+  // Name the config in the title: the selection is saved against it, so
+  // an operator who switches configs sees why the ticks look different.
+  const cfg = ctx.prefs.activeConfig;
   const picks = await vscode.window.showQuickPick(
     yamls.map(name => ({ label: name, picked: selected.has(name) })),
     {
-      title: 'Select active task files',
+      title: cfg ? `Select active task files for ${cfg}` : 'Select active task files',
       placeHolder: 'Tick the *.yml files whose tasks should appear in the Tasks view',
       canPickMany: true,
       ignoreFocusOut: true

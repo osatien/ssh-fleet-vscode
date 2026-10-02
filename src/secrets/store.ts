@@ -24,11 +24,33 @@ export class SecretStore {
 
   async set(ref: string, value: string): Promise<void> {
     await this.secrets.store(PREFIX + ref, value);
+    // Every write to a ref is a rotation from the fleet's point of view
+    // — a first-connect prompt included, since that's when this
+    // workstation learned the current value. Notifying here rather than
+    // at each call site is what makes the contract below true: callers
+    // that store a secret directly (Add Server, moving a plaintext
+    // password into the keychain, config migration) would otherwise
+    // leave the Servers tree showing no age for a credential the
+    // operator just set.
+    this.onDidWrite?.(ref);
   }
 
   async delete(ref: string): Promise<void> {
     await this.secrets.delete(PREFIX + ref);
+    this.onDidDelete?.(ref);
   }
+
+  /** Called after any successful secret write, with the ref. Set by
+   *  extension activation so PasswordHistoryStore can stamp the time
+   *  without SecretStore having to know about it. */
+  onDidWrite?: (ref: string) => void;
+
+  /** Called after a secret is removed. Needed because "when was this
+   *  credential last set" must stop being answered once there IS no
+   *  credential — an Update Credential… that the operator cancels at
+   *  the prompt deletes the old value and stores nothing, and a stale
+   *  "updated 3d ago" line would imply a cached secret that's gone. */
+  onDidDelete?: (ref: string) => void;
 
   async getOrPrompt(ref: string, prompt: string): Promise<string | undefined> {
     const existing = await this.get(ref);
@@ -50,7 +72,7 @@ export class SecretStore {
         placeHolder: 'value will be stored in the system keychain'
       });
       if (entered !== undefined) {
-        await this.set(ref, entered);
+        await this.set(ref, entered);   // stamps the rotation for us
       }
       return entered;
     });

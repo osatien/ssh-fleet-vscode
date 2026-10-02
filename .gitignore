@@ -33,3 +33,6 @@ docs/local/
 
 # TypeScript incremental
 *.tsbuildinfo
+
+# Smoke-test container artifacts (sshd fixture writes these at runtime)
+test/fixtures/sshd-config/.bash_history

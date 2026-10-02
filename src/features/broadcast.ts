@@ -6,6 +6,7 @@ import { wrapBackup } from './backup.js';
 import { confirmDestCheck } from './destCheck.js';
 import { detectModifying } from './safety.js';
 import type { OutputManager } from '../output/channel.js';
+import { gateAutoConnect } from './autoConnect.js';
 import type { CommandHistory } from './history.js';
 import { log } from '../util/logger.js';
 
@@ -30,8 +31,18 @@ export interface BroadcastOptions {
  * - Records to history under a synthetic "@broadcast" key
  */
 export async function broadcastCommand(opts: BroadcastOptions): Promise<void> {
-  const { ctx, servers, command, config, registry, output, history, timeoutMs } = opts;
-  if (servers.length === 0 || !command.trim()) {
+  const { ctx, command, config, registry, output, history, timeoutMs } = opts;
+  if (opts.servers.length === 0 || !command.trim()) {
+    return;
+  }
+
+  const servers = await gateAutoConnect(opts.servers, registry, config.settings.autoConnectOnRun);
+  if (!servers) {
+    output.line('@broadcast', '(cancelled — auto-connect declined)');
+    return;
+  }
+  if (servers.length === 0) {
+    output.line('@broadcast', '(no connected servers among selection — connect first, or set autoConnectOnRun)');
     return;
   }
 
@@ -92,7 +103,11 @@ export async function broadcastCommand(opts: BroadcastOptions): Promise<void> {
 
   const ok = results.filter(r => r.ok).length;
   const failed = results.length - ok;
-  output.header(`■ Done: ${ok}/${results.length} succeeded${failed ? `, ${failed} failed` : ''}`);
+  const failedNames = results.filter(r => !r.ok).map(r => r.server);
+  output.header(
+    `■ Done: ${ok}/${results.length} succeeded` +
+    (failed ? `, ${failed} failed (${failedNames.join(', ')})` : '')
+  );
 
   if (failed > 0) {
     void vscode.window.showWarningMessage(

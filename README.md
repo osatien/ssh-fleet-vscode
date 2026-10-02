@@ -51,7 +51,7 @@ The published VSIX works on macOS / Linux / Windows from the same artifact — n
 └── known_hosts.json       # host-key trust store
 ```
 
-**Migrating an existing YAML config?** A best-effort compatibility layer accepts common alternate field names so a legacy config can be dropped in unchanged: `username` → `user`, `key_file` → `auth.keyPath`, `server_warn_patterns` → `serverWarnPatterns`, `user@host:port` shorthand strings, `environment`/`module` → server `meta`. Legacy `password: ENC(...)` placeholders from a deprecated master-password scheme are detected and rerouted to per-server `passwordRef` — the extension prompts you on first connect, and the new password lands in the OS keychain via VS Code's `SecretStorage`.
+**Migrating an existing YAML config?** A best-effort compatibility layer accepts common alternate field names so a legacy config can be dropped in unchanged: `username` → `user`, `key_file` → `auth.keyPath`, `server_warn_patterns` → `serverWarnPatterns`, `user@host:port` shorthand strings, `environment`/`module` → server `meta`, and flat credential fields written directly on the entry (`password`, `passwordRef`, `cachePassword`) instead of inside an `auth:` block. Edits the extension makes to a config — rotating a password, moving one into the keychain — keep whichever of those two shapes the entry already uses, so a file that other tooling reads and rewrites stays in its format. Legacy `password: ENC(...)` placeholders from a deprecated master-password scheme are detected and rerouted to per-server `passwordRef` — the extension prompts you on first connect, and the new password lands in the OS keychain via VS Code's `SecretStorage`.
 
 ## Features
 
@@ -64,14 +64,15 @@ The published VSIX works on macOS / Linux / Windows from the same artifact — n
 | **Remote file editing — mirror** | Safer for production configs. **Download** a remote file into a local mirror; edit locally with zero network round-trips per save; **Push to Remote** (cloud-upload icon in editor title) when ready. Diff view on conflict. |
 | **Mount remote folder** | Add `ssh-fleet://<server>/<path>` as a workspace folder — the entire remote tree shows up in the Explorer with normal cmd+P file-find. |
 | **File upload** | Right-click any local file in the Explorer → **Upload Local File to Server…**. Tracks the upload in the mirror manifest so subsequent push/pull/diff work. |
+| **Drag-and-drop upload** | Drop files or folders onto the **Servers** tree to upload them to the ticked servers. A confirmation names the destination and the target servers first. Folders are packed to `.tar.gz` locally and can be extracted on arrival; existing files and directories are backed up first when `safety.autoBackup` is on. |
 | **Auto-reconnect** | TCP drops trigger 1s → 30s exponential-backoff reconnect (6 attempts). Explicit disconnect is honored. |
 | **Aliases** | YAML-defined aliases (`ll: "ls -ltrah"`) auto-installed in every shell on connect. |
-| **Auto-backup** | When the user types a destructive command (`rm`, `mv`, `cp`, `sed -i`, `> /path/file`), the extension wraps it with a best-effort `cp -a $TARGET $BACKUP_DIR/$(date)_<name>` prefix. Wildcards skipped with a warning. |
+| **Auto-backup** | Before a destructive change, the extension copies the target to `$BACKUP_DIR/<original path>.<timestamp>` — the backup tree mirrors the real tree, so restore paths are obvious and same-named files never collide. Covers destructive commands (`rm`, `mv`, `cp`, `sed -i`, `> /path/file`), uploads, server-to-server copies, and remote files **saved or deleted through the editor**. Editor saves back up once per editing session, not once per Ctrl+S, so the copy that survives is the content as it was before you started; deletes always back up. Which of the two applies follows `commands`: saving obeys `upload`, deleting obeys `rm`. Wildcards skipped with a warning. Requires `safety.autoBackup.backupDir` to be set; there is no default. |
 | **Dest-check** | Before `cp` / `mv` / `tee` / `>` runs, the extension stats the destination path on every target server; if it already exists, a modal asks for explicit overwrite confirmation (skipped per-server when the path is missing). |
 | **Safety patterns** | Glob-pattern server tags (`*prod*` → label `PROD` color `#dc2626`). Renders as a colored emoji badge in the TreeView. Modal confirmation before any destructive command on a tagged server. |
 | **Bookmarks** | Saved remote paths, available via QuickPick to insert into the active SSH terminal. |
 | **Command history** | Per-server history in `globalState`. "Run From History…" QuickPick filters by server, dates, and content. |
-| **Standalone task files** | Drop `*.yml` files into `<workdir>/tasks/` (the working-directory you set during the first-run wizard). Auto-loaded; same-name tasks override the active config's inline `tasks:` block. The Tasks tree groups rows by source file so you can see which file a task came from at a glance. |
+| **Standalone task files** | Drop `*.yml` files into `<workdir>/tasks/` (the working-directory you set during the first-run wizard). Tick the ones you want under **Task Files** in the Tasks tree; same-name tasks override the active config's inline `tasks:` block. Each config remembers its own ticks, so switching configs brings back the task files you last used with it. The Tasks tree groups rows by source file so you can see which file a task came from at a glance. |
 | **Authentication** | Public key (with passphrase via SecretStorage), password (via SecretStorage), SSH agent (`SSH_AUTH_SOCK`), and **keyboard-interactive** for 2FA / Duo / SecurID / PAM-challenge servers. |
 | **Host-key verification** | Trust-on-first-use prompt on first connect; refuses connection if the fingerprint changes (defends against MITM). Manage trusted hosts via the **Manage Known Hosts…** command. |
 
@@ -126,6 +127,13 @@ auth:
   type: password
   cachePassword: false
 
+# Flat form — credential fields on the entry itself, no `auth:` block.
+# Accepted for configs generated by other tooling; `password`,
+# `passwordRef` and `cachePassword` work the same as inside `auth:`.
+- host: app-01.example.net
+  username: svc
+  passwordRef: app-01-password
+
 # Config-wide default: every server in this file opts out of caching.
 # Useful when the whole config is OTP-only.  Put this at the top level
 # of the YAML, NOT inside auth:
@@ -158,6 +166,73 @@ servers:
   - "deploy@web-02.example.com:2222"
 ```
 
+### Passwords with awkward characters
+
+Easiest route: right-click the server → **Update Credential…** and paste it
+into the input box — quoting is handled for you, and you can send it
+straight to the OS keychain.
+
+Hand-editing the YAML instead, **use single quotes and double any `'`**:
+
+```yaml
+password: 'ab1''cd\ef2'      # the password is  ab1'cd\ef2
+```
+
+Single-quoted YAML has no escape sequences, so a backslash is just a
+backslash — including at the end of the password. Double quotes are the
+trap: there, `\e` `\n` `\t` `\0` are valid escapes that silently turn into
+control characters, so `"ab1'cd\ef2"` loads without complaint as a
+password containing an ESC byte, and you see only a failed login. Write
+`\\` for every backslash if you do use double quotes.
+
+Note that `$NAME` is substituted from your own environment whatever the
+quoting (see below), so a literal `$` followed by letters needs the
+keychain rather than the config file. Leaving
+`settings.plaintextPasswords` at its `migrate` default takes care of that
+on its own: the password moves to the keychain on the next load and stops
+going through YAML entirely.
+
+### Environment variables in the config
+
+`$VAR` and `${VAR}` in the config are replaced with **your workstation's**
+environment at load time — handy for keeping machine-specific values and
+secrets out of the file:
+
+```yaml
+servers:
+  - name: web-01
+    host: 10.0.0.1
+    user: ${USER}
+    auth:
+      type: password
+      password: ${SSH_PASSWORD}     # never written to the file
+      keyPath: $HOME/.ssh/id_ed25519
+```
+
+An unset variable is left exactly as written, so a typo shows up as a
+literal `$TYPO` instead of silently becoming an empty string.
+
+**Fields that hold remote shell code are exempt** — `tasks[].command`,
+`tasks[].args`, `aliases:` and `settings.lsCommand`. `$VAR` there belongs
+to the shell on the server:
+
+```yaml
+tasks:
+  - name: disk-usage
+    command: du -sh $HOME/*        # the SERVER's home, not yours
+```
+
+To put a local value into a remote command on purpose, use the task's
+`env:` block — those values *are* expanded:
+
+```yaml
+tasks:
+  - name: deploy
+    command: echo "$RELEASE"       # read on the server…
+    env:
+      RELEASE: ${BUILD_TAG}        # …from this machine's $BUILD_TAG
+```
+
 ### Tasks
 
 ```yaml
@@ -178,6 +253,13 @@ tasks:
     src: ./scripts/rotate.sh
     args: "--keep 7"
     timeout: 60
+
+  # Any interpreter works — python/node/etc. With `interpreter:` the file
+  # needs no shebang or exec bit; without it, a shebang line is required.
+  - name: health-check
+    src: ./scripts/health.py
+    interpreter: python3
+    args: "--verbose"
 
   # Confirm before running destructive operations
   - name: restart-nginx
@@ -230,10 +312,20 @@ tasks:
     timeout: 5
 ```
 
+A file in `tasks/` only loads once you tick it under **Task Files** in the Tasks
+tree (or via **Select Task Files…**). The same row lets you untick the active
+config's own `tasks:` block when you'd rather drive everything from the library.
+
 Override hierarchy (last wins by task name):
 
 1. `tasks:` block in the active config (`<workdir>/config/<active>.yml`)
 2. `<workdir>/tasks/*.yml` (task library)
+
+**Ticks are saved per config.** A `prod.yml` config that runs `rollback.yml` and
+a `lab.yml` config that runs `scratch.yml` each keep their own set, and
+**Switch Active Config…** swaps the loaded task files along with the servers. A
+config you've never opened before starts with no task files ticked and its own
+inline `tasks:` block loading.
 
 The TreeView and Run Task command auto-refresh when you add, edit, or delete a task file.
 
@@ -298,10 +390,36 @@ settings:
                                  # (per-server `auth.cachePassword` overrides)
   maxServersPerAction: 20        # hard cap on servers per single action;
                                  # 0 = unlimited (you accept the blast radius)
+  groupOrder: [prod, canary]     # sidebar display order for server groups;
+                                 # unlisted groups follow alphabetically.
+                                 # Maintained by right-click group →
+                                 # "Move Group Up / Down".
   maxFileOpenSize: 50            # MB; warn before opening files larger
                                  # than this in editor; 0 = no warning
   maxFileDownloadSize: 500       # MB; hard refuse click / `:dl` over
                                  # this; 0 = unlimited (raise at your own risk)
+  plaintextPasswords: migrate    # a plaintext password in the config is
+                                 # moved into the OS keychain on load and
+                                 # replaced with a `passwordRef` (this
+                                 # rewrites the file, keeping each entry's
+                                 # existing shape). 'warn' only reports it;
+                                 # 'ignore' says nothing. `$VAR` references
+                                 # and ENC(...) are left alone. Use 'warn'
+                                 # if other tooling generates this file and
+                                 # would put the plaintext back.
+  autoConnectOnRun: confirm      # what to do when a run targets selected
+                                 # servers that aren't connected: 'confirm'
+                                 # pops a modal listing them first (default),
+                                 # 'always' connects without asking,
+                                 # 'never' skips disconnected servers.
+  remoteTempDir: /tmp            # remote staging dir for `script` task
+                                 # bodies, "Download as archive…" tars and
+                                 # directory sync. Point at a writable (and
+                                 # executable) dir when /tmp is noexec —
+                                 # e.g. /var/tmp/ssh-fleet. Absolute path,
+                                 # no `~`, and creatable by the SSH user on
+                                 # every server; auto-created if missing,
+                                 # falling back to $HOME when it can't be.
   archiveFormat: auto            # 'auto' | 'zip' | 'tar.gz' — controls the
                                  # right-click "Download as archive…" output.
                                  # 'auto' tries zip first, falls back to
@@ -341,6 +459,33 @@ refuses extensions that look binary (`.so`, `.tar.gz`, `.png`, `.pdf`, …)
 unless you confirm a modal — those would render as garbage in the
 editor. Raise the caps if you genuinely need to open / download larger
 files; you accept the consequence (slow editor, RAM use, disk fill).
+
+## Timestamps in file names
+
+Every timestamp this extension writes into a file name — backups, downloaded
+copies, staged archives — is **UTC in ISO 8601 basic form, marked with a
+trailing `Z`**, and is generated once per operation on your machine:
+
+```
+/opt/backup/opt/app/config.yml.20260801T140530Z    # backup
+<workdir>/download/config_web-01_20260801T140530Z.yml  # download
+```
+
+One fan-out gets **one** identifier, so `ls`, `find -name '*20260801T1405*'`
+and bulk cleanup can pick out "everything from that change" across the whole
+fleet. Two consequences worth knowing:
+
+- The name will not match either wall clock when your workstation and your
+  servers sit in different zones — that's why it says `Z`. To read a backup's
+  creation time in the server's own zone, use `ls -lc` or `stat -c %z`
+  (note `cp -a` preserves the *original* file's mtime on the copy, so `ls -l`
+  shows when the content was last edited, not when the backup was taken).
+- UTC is also why a backup taken during a daylight-saving fall-back hour can't
+  collide with, or sort ahead of, one taken an hour earlier.
+
+The one exception is the same-directory `.bakYYYYMMDD` copy, which uses **your**
+calendar date — it's a short human "did I already back this up today?" label,
+and the menu item shows the exact suffix before you click it.
 
 ## Two file-editing models — when to use which
 

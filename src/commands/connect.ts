@@ -1,8 +1,15 @@
 import * as vscode from 'vscode';
+import { basename } from 'node:path';
 import type { CommandContext } from './context.js';
 import type { ServerConfig } from '../config/types.js';
 import { extractServerName, pickServer } from './serverPicker.js';
 import { enforceServerCap } from './helpers.js';
+import { credentialRefFor } from '../state/passwordHistory.js';
+import {
+  convertToPasswordRef,
+  setPlaintextPassword,
+  stampPasswordUpdate
+} from '../features/serverCredential.js';
 
 const AUTH_FAIL_RE = /authentication methods failed|auth\s+(failed|rejected|denied)|password\s+rejected|access denied/i;
 const PASSPHRASE_FAIL_RE = /passphrase|encrypted\s+OpenSSH\s+private\s+key/i;
@@ -118,7 +125,35 @@ export async function cmdConnect(ctx: CommandContext, arg: unknown): Promise<voi
  *  current host in the config (in case the operator changed `host:` after
  *  the tree was built). Uses a brief toast as feedback so the operator
  *  knows the copy landed. */
-export async function cmdCopyHost(ctx: CommandContext, arg: unknown): Promise<void> {
+export async function cmdCopyHost(
+  ctx: CommandContext,
+  arg: unknown,
+  multi?: unknown
+): Promise<void> {
+  // Shift/ctrl-highlighting several rows and hitting Copy Host should
+  // copy all of them — one host per line, ready to paste into a ticket,
+  // an ansible inventory or another tool's host list.
+  const highlighted = Array.isArray(multi)
+    ? multi.map(extractServerName).filter((n): n is string => !!n)
+    : [];
+  if (highlighted.length > 1) {
+    const hosts = highlighted
+      .map(n => ctx.config.config.servers.find(s => s.name === n)?.host)
+      .filter((h): h is string => !!h);
+    // Every highlighted row missing from the config means the tree is
+    // stale (renamed or removed under it). Writing the empty join would
+    // wipe whatever the operator had on the clipboard and still report
+    // success, so say what happened instead.
+    if (hosts.length === 0) {
+      void vscode.window.showWarningMessage(
+        'SSH Fleet: none of the highlighted servers are in the active config — nothing copied.'
+      );
+      return;
+    }
+    await vscode.env.clipboard.writeText(hosts.join('\n'));
+    void vscode.window.setStatusBarMessage(`SSH Fleet: copied ${hosts.length} hosts`, 2000);
+    return;
+  }
   const server = await pickServer(ctx.config.config, arg, 'Copy host of which server?');
   if (!server) return;
   await vscode.env.clipboard.writeText(server.host);
@@ -246,36 +281,54 @@ export async function cmdReconnectAll(ctx: CommandContext): Promise<void> {
  * for a new value, storing it back. Disconnects the server first so the
  * next connect picks up the new credential.
  */
+/**
+ * Rotate a server's credential, wherever that credential actually lives.
+ *
+ * Three storage shapes exist and the command used to serve only one of
+ * them, leaving "edit the YAML by hand" as the answer for the rest:
+ *  - keychain (`passwordRef`, or the `<name>-password` default connect
+ *    derives when none is written) → prompt and re-store
+ *  - plaintext `password:` in the config → offer to move it into the
+ *    keychain, or rewrite it in the file if that's deliberate
+ *  - agent / passphrase-less key → nothing here to rotate
+ */
 export async function cmdUpdateCredential(ctx: CommandContext, arg: unknown): Promise<void> {
   const server = await pickServer(ctx.config.config, arg, 'Update credential for…');
   if (!server) return;
 
-  let ref: string | undefined;
-  let label: string;
-  if (server.auth.type === 'password') {
-    ref = server.auth.passwordRef;
-    label = `Password for ${server.user}@${server.host}`;
-  } else if (server.auth.type === 'key') {
-    ref = server.auth.passphraseRef;
-    if (!ref) {
-      void vscode.window.showInformationMessage(
-        `SSH Fleet: ${server.name} uses key auth without a stored passphrase — nothing to update here.`
-      );
-      return;
-    }
-    label = `Passphrase for ${server.auth.keyPath ?? '(default key)'}`;
-  } else {
+  if (server.auth.type === 'agent') {
     void vscode.window.showInformationMessage(
       `SSH Fleet: ${server.name} uses agent auth — credentials live in your local ssh-agent, not in ssh-fleet.`
     );
     return;
   }
-  if (!ref) {
-    void vscode.window.showWarningMessage(
-      `SSH Fleet: ${server.name}'s auth has no \`passwordRef\` / \`passphraseRef\` set — add one to the YAML so the credential can be cached.`
+  if (server.auth.type === 'key' && !server.auth.passphraseRef) {
+    void vscode.window.showInformationMessage(
+      `SSH Fleet: ${server.name} uses key auth without a stored passphrase — nothing to update here.`
     );
     return;
   }
+
+  // Plaintext in the YAML: the value the extension would rotate isn't in
+  // the keychain at all, so ask where it should live from now on.
+  if (server.auth.type === 'password' && server.auth.password) {
+    await updatePlaintextCredential(ctx, server);
+    return;
+  }
+
+  // `credentialRefFor` derives the same ref connect() uses — including
+  // the `<name>-password` default — so the command no longer refuses a
+  // server that connects perfectly well without an explicit ref.
+  const ref = credentialRefFor(server);
+  if (!ref) {
+    void vscode.window.showWarningMessage(
+      `SSH Fleet: ${server.name} keeps no credential in ssh-fleet, so there is nothing to update.`
+    );
+    return;
+  }
+  const label = server.auth.type === 'password'
+    ? `Password for ${server.user}@${server.host}`
+    : `Passphrase for ${server.auth.type === 'key' ? server.auth.keyPath ?? '(default key)' : ''}`;
 
   // Disconnect first so the next operation re-auths against the new value.
   closeForServer(ctx, server.name);
@@ -293,11 +346,84 @@ export async function cmdUpdateCredential(ctx: CommandContext, arg: unknown): Pr
   }
 }
 
+/**
+ * The plaintext branch. Default action moves the secret into the OS
+ * keychain (and takes it out of the file); the alternative keeps the
+ * operator's chosen storage and just rewrites the value, stamping
+ * `last_password_update` so the row can still show its age.
+ */
+async function updatePlaintextCredential(
+  ctx: CommandContext,
+  server: ServerConfig
+): Promise<void> {
+  const configPath = await ctx.workspace.resolveActiveConfig();
+  if (!configPath) {
+    void vscode.window.showErrorMessage('SSH Fleet: no active config file to update.');
+    return;
+  }
+  const TO_KEYCHAIN = 'Move to keychain';
+  const IN_FILE = 'Keep it in the config file';
+  const choice = await vscode.window.showWarningMessage(
+    `${server.name}'s password is stored in plain text in ${basename(configPath)}.`,
+    {
+      modal: true,
+      detail:
+        'Moving it to the OS keychain leaves only a reference in the file, ' +
+        'so the config can be shared or committed safely.'
+    },
+    TO_KEYCHAIN,
+    IN_FILE
+  );
+  if (!choice) return;
+
+  const fresh = await vscode.window.showInputBox({
+    prompt: `New password for ${server.user}@${server.host}`,
+    password: true,
+    ignoreFocusOut: true
+  });
+  if (!fresh) return;
+
+  closeForServer(ctx, server.name);
+  try {
+    if (choice === TO_KEYCHAIN) {
+      const ref = server.auth.type === 'password' && server.auth.passwordRef
+        ? server.auth.passwordRef
+        : `${server.name}-password`;
+      await ctx.secrets.set(ref, fresh);
+      await convertToPasswordRef(configPath, server.name, ref);
+      await ctx.config.reload();
+      void vscode.window.showInformationMessage(
+        `SSH Fleet: ${server.name}'s password moved to the keychain as '${ref}'.`
+      );
+    } else {
+      await setPlaintextPassword(configPath, server.name, fresh);
+      // No keychain entry to date-stamp, so the age goes in the config —
+      // the same field other tooling writes and the loader already reads.
+      await stampPasswordUpdate(configPath, server.name);
+      await ctx.config.reload();
+      void vscode.window.showInformationMessage(
+        `SSH Fleet: ${server.name}'s password updated in ${basename(configPath)}.`
+      );
+    }
+  } catch (err) {
+    void vscode.window.showErrorMessage(
+      `SSH Fleet: could not update ${server.name} — ${(err as Error).message}`
+    );
+  }
+}
+
 function closeForServer(ctx: CommandContext, name: string): void {
-  const term = ctx.terminals.get(name);
-  if (term) {
-    term.dispose();
+  // Dispose EVERY terminal attached to this server — since 0.5.0 operators
+  // can open multiple parallel shells against the same host. Snapshot the
+  // list before disposing because each dispose triggers onDidCloseTerminal
+  // which mutates the map back.
+  const terms = ctx.terminals.get(name);
+  if (terms) {
+    for (const t of [...terms]) {
+      t.dispose();
+    }
     ctx.terminals.delete(name);
   }
+  ctx.ptys.delete(name);
   ctx.registry.disconnect(name);
 }

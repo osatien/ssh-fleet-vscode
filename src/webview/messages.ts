@@ -52,8 +52,12 @@ export interface PanelStateSnapshot {
   /** Filter state — webview renders an always-visible filter row. */
   availableEnvs: string[];
   availableModules: string[];
+  /** Distinct `groups:` values — the sidebar filter offers them as a
+   *  fourth axis so a big fleet can be narrowed to one or two groups. */
+  availableGroups: string[];
   filterEnvs: string[];
   filterModules: string[];
+  filterGroups: string[];
   filterText: string;
 
   /** Aliases (name → expansion) so the cmd input can offer auto-suggest. */
@@ -150,7 +154,7 @@ export type WebToExtMessage =
   | { type: 'aliasesGet' }
   | { type: 'aliasesSave'; aliases: Record<string, string> }
   | { type: 'prefsSet'; hideTimestamps?: boolean; deselectAfterRun?: boolean }
-  | { type: 'filterSet'; envs?: string[]; modules?: string[]; text?: string }
+  | { type: 'filterSet'; envs?: string[]; modules?: string[]; groups?: string[]; text?: string }
   | { type: 'filterClear' }
   /** User clicked the inline "📎 Files" button — extension shows the
    *  native file picker and replies with `uploadFilesPicked`. */
@@ -161,6 +165,25 @@ export type WebToExtMessage =
   /** Read a remote text file via SFTP and place its contents on the
    *  operator's clipboard. Powers the "Copy file content" ctx-menu item. */
   | { type: 'pathCopyContent'; server: string; path: string }
+  /**
+   * Copy a file/directory FROM the server it was clicked on TO every
+   * other ticked server, at the same absolute path.
+   * `mode` only matters for directories:
+   *  - 'replica' — target becomes an exact copy; files present there but
+   *    not on the source are deleted (staged unpack + atomic swap)
+   *  - 'merge'   — unpack over the target; same-named files are
+   *    replaced, anything else already there is left alone
+   */
+  | { type: 'pathSyncToSelected'; server: string; path: string; isDir: boolean; mode: 'replica' | 'merge' }
+  /** Sibling-copy backup: `cp -a <path> <path>.bakYYYYMMDD` on that
+   *  server. A same-day repeat appends _HHMMSS instead of clobbering. */
+  | { type: 'pathBackup'; server: string; path: string }
+  /** Same sibling-copy backup on every currently-selected server. */
+  | { type: 'pathBackupMany'; path: string }
+  /** Archive-style backup: copy into `safety.autoBackup.backupDir`
+   *  under the mirrored original path. `many` fans out to every ticked
+   *  server instead of just the one clicked. */
+  | { type: 'pathBackupToDir'; server: string; path: string; many: boolean }
   /** Open the same path on every ticked server (multi-server view). */
   | { type: 'pathOpenOnSelected'; path: string }
   /** Run `cd <path> && <lsCommand>` on every ticked server. The webview

@@ -10,8 +10,15 @@ import { confirmDestCheck, confirmDestOverwrite } from './destCheck.js';
 import { detectModifying } from './safety.js';
 import type { OutputManager } from '../output/channel.js';
 import { log } from '../util/logger.js';
+import { stagingToken, utcStamp } from '../util/timestamp.js';
+import { gateAutoConnect } from './autoConnect.js';
+import { resolveRemoteStagingDir } from './upload.js';
+
+import type { CommandContext } from '../commands/context.js';
+import { dispatchCommand } from './commandRunner.js';
 
 export interface RunTaskOptions {
+  ctx: CommandContext;
   task: TaskConfig;
   servers: readonly ServerConfig[];
   config: AppConfig;
@@ -25,6 +32,10 @@ export interface RunTaskOptions {
    * not "wherever VSCode happens to think CWD is."
    */
   workspaceRoot?: string;
+  /** One UTC stamp shared by every server in this task run, so the
+   *  backups an `upload` task displaces are named identically fleet-wide
+   *  (set by runTaskOnServers; see util/timestamp.ts). */
+  backupStamp?: string;
 }
 
 function expandHome(p: string): string {
@@ -94,16 +105,26 @@ interface PerServerResult {
  * Run a single task across many servers in parallel. Dispatches by task.type:
  * - command: shell command via remote-exec channel (with optional auto-backup wrap)
  * - upload:  SFTP write + optional chmod
- * - script:  SFTP write to /tmp + chmod 0755 + exec + cleanup
+ * - script:  SFTP write to settings.remoteTempDir (default /tmp) + chmod 0755 + exec + cleanup
  */
 export async function runTaskOnServers(opts: RunTaskOptions): Promise<void> {
-  const { task, servers, output, defaultTimeoutMs, config, registry } = opts;
-  if (servers.length === 0) {
+  const { task, output, defaultTimeoutMs, config, registry } = opts;
+  if (opts.servers.length === 0) {
     return;
   }
 
   const taskTimeoutMs = task.timeout > 0 ? task.timeout * 1000 : defaultTimeoutMs;
   const summary = describeTask(task);
+
+  const servers = await gateAutoConnect(opts.servers, registry, config.settings.autoConnectOnRun);
+  if (!servers) {
+    output.header(`■ ${summary} — cancelled (auto-connect declined)`);
+    return;
+  }
+  if (servers.length === 0) {
+    output.header(`■ ${summary} — skipped: no connected servers among selection`);
+    return;
+  }
 
   // Pre-flight dest-check (once, scanning all target servers in parallel)
   // — fires for shell commands AND for `upload` tasks (where the dest is
@@ -144,21 +165,24 @@ export async function runTaskOnServers(opts: RunTaskOptions): Promise<void> {
   // in the tree.
   output.header(`▶ Running task on ${servers.length} server(s): ${summary}`);
 
+  const runOpts: RunTaskOptions = { ...opts, backupStamp: utcStamp() };
   const results: PerServerResult[] = await Promise.all(
-    servers.map(server => runTaskOnSingleServer(server, opts, taskTimeoutMs))
+    servers.map(server => runTaskOnSingleServer(server, runOpts, taskTimeoutMs))
   );
 
   const ok = results.filter(r => r.ok).length;
   const failed = results.length - ok;
   const failedNames = results.filter(r => !r.ok).map(r => r.server);
-  const failedTag = failed
-    ? `, ${failed} failed (${failedNames.slice(0, 3).join(', ')}${failedNames.length > 3 ? ` +${failedNames.length - 3} more` : ''})`
-    : '';
+  // Full failed list inline — same no-truncation policy as the panel and
+  // broadcast Done headers. The toast stays count-only (a long name list
+  // is unreadable in a notification; the complete list is one glance
+  // away in the output).
+  const failedTag = failed ? `, ${failed} failed (${failedNames.join(', ')})` : '';
   output.header(`■ ${summary} — done: ${ok}/${results.length} succeeded${failedTag}`);
 
   if (failed > 0) {
     void vscode.window.showWarningMessage(
-      `SSH Fleet: task '${task.name}' — ${failed}/${results.length} server(s) failed: ${failedNames.slice(0, 3).join(', ')}${failedNames.length > 3 ? ' +more' : ''}`
+      `SSH Fleet: task '${task.name}' — ${failed}/${results.length} server(s) failed — see SSH Fleet output`
     );
   }
   // Success path: silent — output panel header already announces '■ Task done: N/N succeeded'.
@@ -177,8 +201,9 @@ async function runTaskOnSingleServer(
   opts: RunTaskOptions,
   timeoutMs: number
 ): Promise<PerServerResult> {
-  const { task, config, registry, output } = opts;
-  try {
+  const { ctx, task, config, registry, output } = opts;
+
+      try {
     const conn = await registry.ensure(server);
     // Silent happy path — no "running…" line. Streaming stdout / stderr
     // and the per-run progress widget are sufficient progress signal.
@@ -191,7 +216,7 @@ async function runTaskOnSingleServer(
       if (detectModifying(cmd) && config.safety.autoBackup.enabled) {
         cmd = wrapBackup(cmd, config.safety.autoBackup);
       }
-      const result = await runRemoteCommand(conn, cmd, {
+      const result = await dispatchCommand(ctx, conn, server, cmd, {
         timeoutMs,
         ...(task.env ? { env: task.env } : {}),
         onStdout: chunk => output.stream(server.name, chunk, 'stdout'),
@@ -214,7 +239,7 @@ async function runTaskOnSingleServer(
       // command we run via runRemoteCommand. Returns null when the
       // operator's config has autoBackup off OR 'upload' missing from
       // commands, in which case we skip straight to write.
-      const backupCmd = buildSftpBackupCommand(task.dest!, config.safety.autoBackup);
+      const backupCmd = buildSftpBackupCommand(task.dest!, config.safety.autoBackup, opts.backupStamp);
       if (backupCmd) {
         const r = await runRemoteCommand(conn, backupCmd, { timeoutMs: 30_000 });
         if (r.exitCode !== 0) {
@@ -244,14 +269,32 @@ async function runTaskOnSingleServer(
     if (task.type === 'script') {
       const localPath = resolveLocalPath(task.src!, opts.workspaceRoot);
       const baseName = path.basename(localPath);
-      const remoteTmp = `/tmp/_ssh-fleet_${Date.now()}_${baseName}`;
+      // Staging dir is resolved per server: remoteTempDir may be
+      // unwritable here (locked-down /tmp, or a path under another
+      // account's home) — fall back to $HOME rather than failing the run.
+      const tmpDir = await resolveRemoteStagingDir(
+        conn,
+        opts.config.settings.remoteTempDir,
+        (used, wanted) => output.line(
+          server.name,
+          `⚠ settings.remoteTempDir (${wanted}) is not writable here — staged in ${used} instead`
+        )
+      );
+      const remoteTmp = `${tmpDir}/_ssh-fleet_${stagingToken()}_${baseName}`;
       const data = await fs.readFile(localPath);
       await conn.sftp.writeFile(remoteTmp, data);
+
       try {
-        await runRemoteCommand(conn, `chmod 0755 ${shellQuote(remoteTmp)}`, { timeoutMs: 10_000 });
+        // With an explicit interpreter (`interpreter: python3` etc.) the
+        // file is passed as an argument — no shebang or exec bit needed,
+        // so chmod is skipped. The interpreter string is spliced raw to
+        // allow flags like `python3 -u`; only the path is quoted.
+        if (!task.interpreter) {
+          await runRemoteCommand(conn, `chmod 0755 ${shellQuote(remoteTmp)}`, { timeoutMs: 10_000 });
+        }
         const argsPart = task.args ? ' ' + task.args : '';
-        const cmd = shellQuote(remoteTmp) + argsPart;
-        const result = await runRemoteCommand(conn, cmd, {
+        const cmd = (task.interpreter ? `${task.interpreter} ` : '') + shellQuote(remoteTmp) + argsPart;
+        const result = await dispatchCommand(ctx, conn, server, cmd, {
           timeoutMs,
           ...(task.env ? { env: task.env } : {}),
           onStdout: chunk => output.stream(server.name, chunk, 'stdout'),
@@ -265,8 +308,18 @@ async function runTaskOnSingleServer(
         return { server: server.name, ok: result.exitCode === 0, detail: `exit ${result.exitCode}` };
       } finally {
         // Best-effort cleanup; don't fail the task if rm fails.
-        try {
-          await runRemoteCommand(conn, `rm -f ${shellQuote(remoteTmp)}`, { timeoutMs: 10_000 });
+
+      try {
+          const runnerBackend = vscode.workspace.getConfiguration().get<string>('ssh-fleet.commandRunner') ?? 'background';
+          if (runnerBackend === 'background') {
+            await runRemoteCommand(conn, `rm -f ${shellQuote(remoteTmp)}`, { timeoutMs: 10_000 });
+          } else {
+            // In terminal mode, we return immediately, so don't delete the script right away.
+            // Defer deletion (e.g. timeout) or let it live in /tmp
+            setTimeout(() => {
+              runRemoteCommand(conn, `rm -f ${shellQuote(remoteTmp)}`, { timeoutMs: 10_000 }).catch(e => log.warn('Deferred cleanup failed: ' + e));
+            }, 10_000);
+          }
         } catch (err) {
           log.warn(`Failed to remove ${remoteTmp} on ${server.name}: ${(err as Error).message}`);
         }

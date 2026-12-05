@@ -1,8 +1,8 @@
 {
   "name": "ssh-fleet-vscode",
   "displayName": "SSH Fleet",
-  "description": "Manage SSH servers from Visual Studio Code: run commands on selected servers, browse remote files, edit via SFTP.",
-  "version": "0.4.0",
+  "description": "Manage SSH servers from your editor: run commands on selected servers, browse remote files, edit via SFTP.",
+  "version": "0.13.0",
   "preview": true,
   "private": true,
   "license": "MIT",
@@ -55,7 +55,8 @@
           "name": "Configs",
           "icon": "resources/icons/activity-bar.svg",
           "contextualTitle": "SSH Fleet",
-          "initialSize": 1
+          "initialSize": 1,
+          "visibility": "collapsed"
         },
         {
           "id": "ssh-fleet.servers",
@@ -290,6 +291,54 @@
         "category": "SSH Fleet"
       },
       {
+        "command": "ssh-fleet.addToGroup",
+        "title": "Add to Group…",
+        "category": "SSH Fleet"
+      },
+      {
+        "command": "ssh-fleet.saveSelectionAsGroup",
+        "title": "Save Selection as Group…",
+        "category": "SSH Fleet"
+      },
+      {
+        "command": "ssh-fleet.groupFromPastedList",
+        "title": "Create Group from Pasted Server List…",
+        "category": "SSH Fleet"
+      },
+      {
+        "command": "ssh-fleet.selectGroupMembers",
+        "title": "Select Group…",
+        "category": "SSH Fleet",
+        "icon": "$(checklist)"
+      },
+      {
+        "command": "ssh-fleet.removeFromGroup",
+        "title": "Remove from Group…",
+        "category": "SSH Fleet"
+      },
+      {
+        "command": "ssh-fleet.removeFromThisGroup",
+        "title": "Remove from This Group",
+        "category": "SSH Fleet"
+      },
+      {
+        "command": "ssh-fleet.deleteGroup",
+        "title": "Delete Group…",
+        "category": "SSH Fleet"
+      },
+      {
+        "command": "ssh-fleet.groupMoveUp",
+        "title": "Move Group Up",
+        "category": "SSH Fleet",
+        "icon": "$(arrow-up)"
+      },
+      {
+        "command": "ssh-fleet.groupMoveDown",
+        "title": "Move Group Down",
+        "category": "SSH Fleet",
+        "icon": "$(arrow-down)"
+      },
+      {
         "command": "ssh-fleet.runTaskByName",
         "title": "Run Task",
         "category": "SSH Fleet",
@@ -432,6 +481,22 @@
         {
           "command": "ssh-fleet.togglePinHistoryEntry",
           "when": "false"
+        },
+        {
+          "command": "ssh-fleet.deleteGroup",
+          "when": "false"
+        },
+        {
+          "command": "ssh-fleet.groupMoveUp",
+          "when": "false"
+        },
+        {
+          "command": "ssh-fleet.groupMoveDown",
+          "when": "false"
+        },
+        {
+          "command": "ssh-fleet.removeFromThisGroup",
+          "when": "false"
         }
       ],
       "view/title": [
@@ -496,6 +561,21 @@
           "group": "2_actions@1"
         },
         {
+          "command": "ssh-fleet.selectGroupMembers",
+          "when": "view == ssh-fleet.servers",
+          "group": "1_groups@1"
+        },
+        {
+          "command": "ssh-fleet.saveSelectionAsGroup",
+          "when": "view == ssh-fleet.servers",
+          "group": "1_groups@2"
+        },
+        {
+          "command": "ssh-fleet.groupFromPastedList",
+          "when": "view == ssh-fleet.servers",
+          "group": "1_groups@3"
+        },
+        {
           "command": "ssh-fleet.switchWorkspace",
           "when": "view == ssh-fleet.servers",
           "group": "3_workspace@1"
@@ -504,6 +584,11 @@
           "command": "ssh-fleet.revealWorkspace",
           "when": "view == ssh-fleet.servers",
           "group": "3_workspace@2"
+        },
+        {
+          "command": "ssh-fleet.copySelectedHosts",
+          "when": "view == ssh-fleet.servers",
+          "group": "2_actions@0"
         }
       ],
       "view/item/context": [
@@ -519,12 +604,12 @@
         },
         {
           "command": "ssh-fleet.connect",
-          "when": "view == ssh-fleet.servers && viewItem == server",
+          "when": "view == ssh-fleet.servers && viewItem =~ /^server(-in-group)?$/",
           "group": "1_connection@1"
         },
         {
           "command": "ssh-fleet.disconnect",
-          "when": "view == ssh-fleet.servers && viewItem == server-connected",
+          "when": "view == ssh-fleet.servers && viewItem =~ /^server-connected(-in-group)?$/",
           "group": "1_connection@2"
         },
         {
@@ -538,9 +623,49 @@
           "group": "1_connection@4"
         },
         {
+          "command": "ssh-fleet.copySelectedHosts",
+          "when": "view == ssh-fleet.servers && viewItem =~ /^server/",
+          "group": "1_connection@5"
+        },
+        {
           "command": "ssh-fleet.filterByServerMeta",
           "when": "view == ssh-fleet.servers && viewItem =~ /^server/",
           "group": "2_filter@1"
+        },
+        {
+          "command": "ssh-fleet.addToGroup",
+          "when": "view == ssh-fleet.servers && viewItem =~ /^server/",
+          "group": "3_groups@1"
+        },
+        {
+          "command": "ssh-fleet.removeFromGroup",
+          "when": "view == ssh-fleet.servers && viewItem =~ /^server(-connected)?$/",
+          "group": "3_groups@2"
+        },
+        {
+          "command": "ssh-fleet.removeFromThisGroup",
+          "when": "view == ssh-fleet.servers && viewItem =~ /-in-group$/",
+          "group": "3_groups@2"
+        },
+        {
+          "command": "ssh-fleet.selectGroupMembers",
+          "when": "view == ssh-fleet.servers && viewItem == group",
+          "group": "1_group@0"
+        },
+        {
+          "command": "ssh-fleet.groupMoveUp",
+          "when": "view == ssh-fleet.servers && viewItem == group",
+          "group": "2_order@1"
+        },
+        {
+          "command": "ssh-fleet.groupMoveDown",
+          "when": "view == ssh-fleet.servers && viewItem == group",
+          "group": "2_order@2"
+        },
+        {
+          "command": "ssh-fleet.deleteGroup",
+          "when": "view == ssh-fleet.servers && viewItem == group",
+          "group": "9_manage@1"
         },
         {
           "command": "ssh-fleet.togglePinHistoryEntry",
@@ -648,6 +773,16 @@
     "configuration": {
       "title": "SSH Fleet",
       "properties": {
+        "ssh-fleet.commandRunner": {
+          "type": "string",
+          "enum": [
+            "background",
+            "vscode-terminal",
+            "tmux"
+          ],
+          "default": "background",
+          "description": "Backend to use for running commands/tasks on servers."
+        },
         "ssh-fleet.workspaceDir": {
           "type": "string",
           "default": "",
@@ -689,6 +824,6 @@
     "@vscode/vsce": "^3.9.1",
     "esbuild": "^0.28.0",
     "typescript": "^5.5.4",
-    "vitest": "^4.1.5"
+    "vitest": "^2.1.9"
   }
 }

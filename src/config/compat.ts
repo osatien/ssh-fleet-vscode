@@ -21,7 +21,11 @@ function pickFirst<T>(...values: (T | undefined | null)[]): T | undefined {
   return undefined;
 }
 
-function parseServerShorthand(s: string): {
+/** Parse `user@host:port` shorthand (user and port optional). Exported as
+ *  the single source of truth — group editing (features/groups.ts) and
+ *  Add Server both need the exact same resolution rules as config
+ *  loading, or entries stop matching after a round-trip. */
+export function parseServerShorthand(s: string): {
   user?: string;
   host: string;
   port: number;
@@ -78,6 +82,13 @@ function normalizeServer(input: unknown): Dict | undefined {
   if (!auth) {
     if (typeof s.key_file === 'string' && s.key_file) {
       auth = { type: 'key', keyPath: s.key_file };
+    } else if (typeof s.passwordRef === 'string' && s.passwordRef) {
+      // Flat form pointing at the keychain. Lets a config keep the
+      // legacy `host`/`username`/… shape (which other tooling reads and
+      // writes) while the secret itself lives in SecretStorage — before
+      // this, expressing that required restructuring the entry into an
+      // `auth:` block.
+      auth = { type: 'password', passwordRef: s.passwordRef };
     } else if (typeof s.password === 'string' && s.password) {
       // Legacy `ENC(...)` placeholders (from a deprecated master-password
       // encryption scheme) are treated as opaque markers — we don't try to
@@ -128,6 +139,12 @@ function normalizeServer(input: unknown): Dict | undefined {
   const result: Dict = { name, host, port, user, auth, groups };
   if (Object.keys(meta).length > 0) {
     result.meta = meta;
+  }
+  if (isPlainObject(s.env)) {
+    result.env = normalizeEnv(s.env);
+  }
+  if (typeof s.showInitialCommand === 'boolean') {
+    result.showInitialCommand = s.showInitialCommand;
   }
   return result;
 }
@@ -200,6 +217,9 @@ function normalizeTask(input: unknown): Dict | undefined {
   if (typeof t.args === 'string') {
     out.args = t.args;
   }
+  if (typeof t.interpreter === 'string') {
+    out.interpreter = t.interpreter;
+  }
   if (isPlainObject(t.env)) {
     out.env = t.env;
   }
@@ -267,11 +287,22 @@ function normalizeAutoBackup(input: unknown): Dict | undefined {
     return undefined;
   }
   const b = input;
-  return {
-    enabled: !!b.enabled,
-    backupDir: pickFirst(b.backupDir, b.backup_dir) ?? '/opt/backup',
-    commands: Array.isArray(b.commands) ? b.commands : ['rm', 'mv', 'cp', '>', 'sed']
-  };
+  const out: Dict = { enabled: !!b.enabled };
+  // NO invented backupDir: the schema deliberately has no default so an
+  // operator who never configured a location gets told, not silently
+  // pointed at /opt/backup (which they usually can't write anyway).
+  const dir = pickFirst(b.backupDir, b.backup_dir);
+  // Blank/whitespace reads as "left unfilled", not as a path.
+  if (typeof dir === 'string' && dir.trim()) {
+    out.backupDir = dir.trim();
+  }
+  // Commands likewise fall through to the schema default rather than
+  // being frozen here — otherwise adding a verb to the default list
+  // (as 'upload' was) silently skips configs that came through compat.
+  if (Array.isArray(b.commands)) {
+    out.commands = b.commands;
+  }
+  return out;
 }
 
 function normalizeDestCheck(input: unknown): Dict | undefined {
@@ -325,6 +356,19 @@ function normalizeAliases(input: unknown): Record<string, string> {
   return out;
 }
 
+function normalizeEnv(input: unknown): Record<string, string> {
+  if (!isPlainObject(input)) {
+    return {};
+  }
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(input)) {
+    if (typeof v === 'string') {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
 function normalizeBookmarks(raw: Dict): string[] {
   if (Array.isArray(raw.bookmarks)) {
     return raw.bookmarks.filter((s): s is string => typeof s === 'string');
@@ -348,6 +392,7 @@ export function normalizeRawConfig(raw: unknown): Dict {
       servers: [],
       tasks: [],
       aliases: {},
+      env: {},
       bookmarks: [],
       safety: {}
     };
@@ -375,6 +420,7 @@ export function normalizeRawConfig(raw: unknown): Dict {
     servers,
     tasks: normalizeTasks(raw.tasks),
     aliases: normalizeAliases(raw.aliases),
+    env: normalizeEnv(raw.env),
     bookmarks: normalizeBookmarks(raw),
     safety: normalizeSafety(raw.safety)
   };

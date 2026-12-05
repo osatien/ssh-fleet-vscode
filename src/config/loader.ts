@@ -88,17 +88,44 @@ function expandVars(value: string): string {
   });
 }
 
-function deepExpand(value: unknown): unknown {
+/**
+ * Fields whose value is SHELL CODE run on the remote host, where `$VAR`
+ * already means something — the remote shell's variable, not ours.
+ * Expanding those against this workstation's environment silently
+ * rewrites what the operator wrote: `command: echo $HOME` would run with
+ * the local home directory, and a script's own `$RD` / `$1` would be
+ * replaced by whatever happens to be exported here.
+ *
+ * Everything else still expands, which is what ordinary config values
+ * need (`user: ${USER}`, `auth.keyPath: ${HOME}/.ssh/id_ed25519`).
+ * To put a LOCAL value into a remote command on purpose, use a task's
+ * `env:` block — those values are expanded and exported for the command.
+ *
+ * Matched by shape, not by absolute path: a task file lists its tasks at
+ * the root while the main config nests them under `tasks:`, so the same
+ * field is `[].command` in one and `tasks[].command` in the other.
+ */
+const REMOTE_SHELL_PATHS = new Set(['settings.lsCommand']);
+
+function isRemoteShellCode(path: string): boolean {
+  if (/\[\]\.(command|args)$/.test(path)) return true;   // task command / args
+  if (path.startsWith('aliases.')) return true;         // alias expansions
+  return REMOTE_SHELL_PATHS.has(path);
+}
+
+/** Exported for tests: the local-vs-remote split is the whole point of
+ *  this function and is easy to break by adding a field. */
+export function deepExpand(value: unknown, path = ''): unknown {
   if (typeof value === 'string') {
-    return expandVars(value);
+    return isRemoteShellCode(path) ? value : expandVars(value);
   }
   if (Array.isArray(value)) {
-    return value.map(deepExpand);
+    return value.map(v => deepExpand(v, `${path}[]`));
   }
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
-      out[k] = deepExpand(v);
+      out[k] = deepExpand(v, path ? `${path}.${k}` : k);
     }
     return out;
   }
@@ -220,6 +247,10 @@ export async function loadConfig(
  *  config loader sees the persisted task-file selection without ConfigStore
  *  needing to import PrefsStore directly. */
 export interface TaskFileSelectionProvider {
+  /** Told the basename of the config about to load, before either getter
+   *  is read. The selection is stored per config, so without this the
+   *  getters would answer for the config that was active a moment ago. */
+  setActiveConfig(name: string | undefined): void;
   selectedTaskFiles(): string[];
   includeActiveConfigTasks(): boolean;
 }
@@ -275,6 +306,17 @@ export class ConfigStore implements vscode.Disposable {
    */
   async reload(): Promise<boolean> {
     try {
+      // Resolve the active config before reading the task-file selection.
+      // Selections are stored per config, so on a config switch the
+      // provider has to be pointed at the incoming config first —
+      // otherwise the outgoing config's task files would be loaded and
+      // then corrected by a second reload.
+      if (this.taskSelection) {
+        const activeConfigPath = await this.workspace.resolveActiveConfig();
+        this.taskSelection.setActiveConfig(
+          activeConfigPath ? path.basename(activeConfigPath) : undefined
+        );
+      }
       const allowed = this.taskSelection
         ? new Set(this.taskSelection.selectedTaskFiles())
         : undefined;

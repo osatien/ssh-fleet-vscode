@@ -16,7 +16,9 @@ import type { ServerFilterState } from '../state/serverFilter.js';
 import type { PrefsStore } from '../state/prefs.js';
 import type { BackupHealthState } from '../state/backupHealth.js';
 import type { ConnectionHistoryStore } from '../state/connectionHistory.js';
+import type { PasswordHistoryStore } from '../state/passwordHistory.js';
 import type { WorkdirStateStore } from '../state/workdirState.js';
+import type { SshPty } from '../ssh/pty.js';
 
 export interface CommandContext {
   extension: vscode.ExtensionContext;
@@ -38,6 +40,12 @@ export interface CommandContext {
   backupHealth: BackupHealthState;
   workdirState: WorkdirStateStore;
   connectionHistory: ConnectionHistoryStore;
-  /** Map of active Terminal instances per server name. */
-  terminals: Map<string, vscode.Terminal>;
+  passwordHistory: PasswordHistoryStore;
+  /** Active Terminal instances per server name. Multiple terminals per
+   *  server are allowed — each Open Terminal click spawns a fresh PTY
+   *  channel so operators can have parallel shells to the same host
+   *  (e.g. one running `tail -f` and another for interactive work). */
+  terminals: Map<string, vscode.Terminal[]>;
+  /** Map of active Pseudoterminal instances per server name. */
+  ptys: Map<string, SshPty[]>;
 }

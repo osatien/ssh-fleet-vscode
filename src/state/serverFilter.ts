@@ -10,6 +10,8 @@ interface PersistedFilter {
   text: string;
   envs: string[];
   mods: string[];
+  /** Optional: absent in filters persisted before groups became an axis. */
+  groups?: string[];
 }
 
 /** Stored as a map keyed by active-config name (e.g. "default.yml") so
@@ -45,6 +47,11 @@ export class ServerFilterState implements vscode.Disposable {
   private text = '';
   private readonly envs = new Set<string>();
   private readonly mods = new Set<string>();
+  /** Selected `groups:` values; empty = every group (and ungrouped
+   *  servers) pass. A server matches when it belongs to ANY selected
+   *  group — groups are tags, so "prod or canary" is the useful
+   *  reading, not "prod and canary". */
+  private readonly groups = new Set<string>();
 
   private readonly emitter = new vscode.EventEmitter<void>();
   readonly onDidChange = this.emitter.event;
@@ -98,6 +105,9 @@ export class ServerFilterState implements vscode.Disposable {
       this.text = saved.text;
       for (const v of saved.envs) this.envs.add(v);
       for (const v of saved.mods) this.mods.add(v);
+      if (Array.isArray(saved.groups)) {
+        for (const v of saved.groups) this.groups.add(v);
+      }
       log.info(`Filter: hydrated for config '${key}' text="${this.text}" envs=[${[...this.envs].join(',')}] mods=[${[...this.mods].join(',')}]`);
     } else {
       log.info(`Filter: no saved state for config '${key}'`);
@@ -118,6 +128,7 @@ export class ServerFilterState implements vscode.Disposable {
     this.text = '';
     this.envs.clear();
     this.mods.clear();
+    this.groups.clear();
     this.activeConfigName = newName;
     // Load saved state (if any) for the new config.
     this.hydrateFromCurrentConfig();
@@ -134,7 +145,8 @@ export class ServerFilterState implements vscode.Disposable {
     map[key] = {
       text: this.text,
       envs: [...this.envs],
-      mods: [...this.mods]
+      mods: [...this.mods],
+      groups: [...this.groups]
     };
     void this.memento.update(STATE_KEY, map);
     log.info(`Filter: persisted for config '${key}' text="${this.text}" envs=[${[...this.envs].join(',')}] mods=[${[...this.mods].join(',')}]`);
@@ -245,9 +257,10 @@ export class ServerFilterState implements vscode.Disposable {
   get filterText(): string { return this.text; }
   get selectedEnvs(): string[] { return [...this.envs]; }
   get selectedModules(): string[] { return [...this.mods]; }
+  get selectedGroups(): string[] { return [...this.groups]; }
 
   isActive(): boolean {
-    return this.text !== '' || this.envs.size > 0 || this.mods.size > 0;
+    return this.text !== '' || this.envs.size > 0 || this.mods.size > 0 || this.groups.size > 0;
   }
 
   setText(t: string): void {
@@ -272,6 +285,18 @@ export class ServerFilterState implements vscode.Disposable {
     this.fireChanged();
   }
 
+  setGroups(values: string[]): void {
+    if (sameSet(this.groups, values)) return;
+    this.groups.clear();
+    for (const v of values) this.groups.add(v);
+    this.fireChanged();
+  }
+
+  toggleGroup(v: string): void {
+    if (this.groups.has(v)) this.groups.delete(v); else this.groups.add(v);
+    this.fireChanged();
+  }
+
   toggleEnv(v: string): void {
     if (this.envs.has(v)) this.envs.delete(v); else this.envs.add(v);
     this.fireChanged();
@@ -286,6 +311,7 @@ export class ServerFilterState implements vscode.Disposable {
     this.text = '';
     this.envs.clear();
     this.mods.clear();
+    this.groups.clear();
     this.fireChanged();
   }
 
@@ -303,6 +329,11 @@ export class ServerFilterState implements vscode.Disposable {
       const v = s.meta?.module ?? '';
       if (!this.mods.has(v)) return false;
     }
+    if (this.groups.size > 0) {
+      // ANY-of: a server in `prod` passes a `prod`+`canary` selection.
+      // An ungrouped server can never match a group selection.
+      if (!s.groups.some(g => this.groups.has(g))) return false;
+    }
     return true;
   }
 
@@ -314,6 +345,14 @@ export class ServerFilterState implements vscode.Disposable {
       if (typeof v === 'string' && v) out.add(v);
     }
     return [...out].sort();
+  }
+  /** Distinct `groups:` values across the given config (sorted). */
+  static availableGroups(servers: readonly ServerConfig[]): string[] {
+    const out = new Set<string>();
+    for (const s of servers) {
+      for (const g of s.groups) out.add(g);
+    }
+    return [...out].sort((a, b) => a.localeCompare(b));
   }
   static availableModules(servers: readonly ServerConfig[]): string[] {
     const out = new Set<string>();
@@ -328,6 +367,7 @@ export class ServerFilterState implements vscode.Disposable {
     const bits: string[] = [];
     if (this.envs.size > 0) bits.push(`env=${[...this.envs].join('/')}`);
     if (this.mods.size > 0) bits.push(`mod=${[...this.mods].join('/')}`);
+    if (this.groups.size > 0) bits.push(`group=${[...this.groups].join('/')}`);
     if (this.text) bits.push(`"${this.text}"`);
     return bits.join(' · ');
   }

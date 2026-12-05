@@ -49,6 +49,21 @@ vi.mock('vscode', () => ({
   ProgressLocation: { Notification: 15, SourceControl: 1, Window: 10 },
   ViewColumn: { Active: -1, Beside: -2, One: 1, Two: 2, Three: 3 },
   TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
+  // Base class for the tree item types in views/ — just enough shape for
+  // `extends vscode.TreeItem` to resolve when a test imports a view
+  // module for its pure helpers.
+  TreeItem: class {
+    label: unknown;
+    collapsibleState: unknown;
+    constructor(label: unknown, collapsibleState?: unknown) {
+      this.label = label;
+      this.collapsibleState = collapsibleState;
+    }
+  },
+  MarkdownString: class {
+    value: string;
+    constructor(value = '') { this.value = value; }
+  },
   TreeItemCheckboxState: { Unchecked: 0, Checked: 1 },
   ThemeIcon: class {
     constructor(public id: string, public color?: unknown) {}

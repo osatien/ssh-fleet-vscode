@@ -5,6 +5,11 @@ import type { SelectionState } from '../state/selection.js';
 import { ServerFilterState } from '../state/serverFilter.js';
 import type { ConnectionHistoryStore } from '../state/connectionHistory.js';
 import {
+  credentialRefFor,
+  parseMetaPasswordDate,
+  type PasswordHistoryStore
+} from '../state/passwordHistory.js';
+import {
   ALL_SERVERS_GROUP,
   FilterRootNode,
   FilterValueNode,
@@ -14,7 +19,43 @@ import {
   type TreeNode
 } from './serverTreeItem.js';
 import { globMatch } from '../features/safety.js';
+import { sortGroupNames } from '../features/groups.js';
 
+
+/**
+ * Servers a group checkbox should cascade to: members of the group that
+ * are currently VISIBLE. Selecting a member the operator can't see is
+ * the one thing the filter/selection rules exist to prevent — a later
+ * "run on selected" would reach machines that aren't on screen.
+ * Exported (with visibility injected) so the rule is testable without a
+ * live TreeView.
+ */
+export function cascadeMembers(
+  servers: readonly ServerConfig[],
+  group: string,
+  isVisible: (s: ServerConfig) => boolean
+): ServerConfig[] {
+  return servers.filter(s =>
+    isVisible(s) && (group === ALL_SERVERS_GROUP || s.groups.includes(group))
+  );
+}
+
+/**
+ * Names to drop from the selection after a filter change: those whose
+ * server is gone, or is no longer visible. Uses VISIBILITY rather than
+ * the raw filter so an in-use server — which stays rendered — keeps its
+ * checkbox instead of being silently unticked under the operator.
+ */
+export function selectionToDrop(
+  selected: readonly string[],
+  servers: readonly ServerConfig[],
+  isVisible: (s: ServerConfig) => boolean
+): string[] {
+  return selected.filter(name => {
+    const s = servers.find(x => x.name === name);
+    return !s || !isVisible(s);
+  });
+}
 
 export class ServerTreeProvider implements vscode.TreeDataProvider<TreeNode>, vscode.Disposable {
   private readonly emitter = new vscode.EventEmitter<TreeNode | undefined>();
@@ -30,7 +71,8 @@ export class ServerTreeProvider implements vscode.TreeDataProvider<TreeNode>, vs
     private readonly selection: SelectionState,
     private readonly extensionUri: vscode.Uri,
     private readonly filter: ServerFilterState,
-    private readonly connectionHistory: ConnectionHistoryStore
+    private readonly connectionHistory: ConnectionHistoryStore,
+    private readonly passwordHistory: PasswordHistoryStore
   ) {
     this.config = initialConfig;
     this.subscriptions.push(onDidConfigChange(c => {
@@ -41,6 +83,13 @@ export class ServerTreeProvider implements vscode.TreeDataProvider<TreeNode>, vs
       this.emitter.fire(undefined);
     }));
     this.subscriptions.push(registry.onChange(() => {
+      // Visibility depends on connection state as well as the filter
+      // (`isVisible` = passes OR in-use), so DISCONNECTING can hide a
+      // row just as narrowing the filter can. Without reconciling here,
+      // a server that stayed selected because it was connected keeps
+      // its tick after it drops off the tree — and run-on-selected
+      // would still reach it.
+      this.applyFilterToSelection();
       this.emitter.fire(undefined);
     }));
     this.subscriptions.push(selection.onDidChange(() => {
@@ -55,6 +104,9 @@ export class ServerTreeProvider implements vscode.TreeDataProvider<TreeNode>, vs
     // Connections row resorts and ServerNode tooltips re-render with the
     // updated "last connected" line.
     this.subscriptions.push(connectionHistory.onDidChange(() => {
+      this.emitter.fire(undefined);
+    }));
+    this.subscriptions.push(passwordHistory.onDidChange(() => {
       this.emitter.fire(undefined);
     }));
     // Initial reconcile: both `filter` and `selection` hydrate from their
@@ -82,14 +134,21 @@ export class ServerTreeProvider implements vscode.TreeDataProvider<TreeNode>, vs
     return this.filter.passes(s) || this.isInUse(s.name);
   }
 
-  /** Drop checkbox selection for any server that no longer passes the filter. */
+  /**
+   * Drop checkbox selection for any server the operator can no longer
+   * see. The predicate is `isVisible`, NOT `filter.passes` — an in-use
+   * server stays rendered when a filter would otherwise hide it, so
+   * unticking it would silently clear a checkbox on a row sitting right
+   * there. The hazard this guards against is an INVISIBLE selection
+   * (Connect Selected reaching machines that aren't on screen), and a
+   * visible row doesn't have it.
+   */
   private applyFilterToSelection(): void {
     if (!this.filter.isActive()) return;
-    for (const name of this.selection.servers) {
-      const s = this.config.servers.find(x => x.name === name);
-      if (!s || !this.filter.passes(s)) {
-        this.selection.setServer(name, false);
-      }
+    for (const name of selectionToDrop(
+      this.selection.servers, this.config.servers, s => this.isVisible(s)
+    )) {
+      this.selection.setServer(name, false);
     }
   }
 
@@ -97,12 +156,47 @@ export class ServerTreeProvider implements vscode.TreeDataProvider<TreeNode>, vs
     this.emitter.fire(undefined);
   }
 
+  /**
+   * Mirror a checkbox click onto the rest of a shift/ctrl multi-row
+   * highlight. VSCode reports only the row whose checkbox was physically
+   * clicked in `onDidChangeCheckboxState` — highlighted rows do NOT get
+   * the click natively. When the clicked row is itself part of the
+   * highlight, the operator's intent is "apply to everything I
+   * highlighted", so we synthesize the same state change for the other
+   * highlighted server rows. Clicking a checkbox on a row *outside* the
+   * highlight leaves the highlight alone (matches list UX elsewhere).
+   */
+  private expandToHighlight(
+    treeView: vscode.TreeView<TreeNode>,
+    items: ReadonlyArray<readonly [TreeNode, vscode.TreeItemCheckboxState]>
+  ): ReadonlyArray<readonly [TreeNode, vscode.TreeItemCheckboxState]> {
+    const clicked = items.find(([i]) => i.kind === 'server');
+    if (!clicked || treeView.selection.length < 2) return items;
+    const clickedName = (clicked[0] as ServerNode).server.name;
+    const highlighted = treeView.selection.filter(
+      (n): n is ServerNode => n.kind === 'server'
+    );
+    if (!highlighted.some(n => n.server.name === clickedName)) return items;
+    const seen = new Set(
+      items.filter(([i]) => i.kind === 'server')
+        .map(([i]) => (i as ServerNode).server.name)
+    );
+    const extra: (readonly [TreeNode, vscode.TreeItemCheckboxState])[] = [];
+    for (const n of highlighted) {
+      if (!seen.has(n.server.name)) {
+        seen.add(n.server.name);
+        extra.push([n, clicked[1]] as const);
+      }
+    }
+    return [...items, ...extra];
+  }
+
   /** Wire onDidChangeCheckboxState from a TreeView into the selection state. */
   bindCheckbox(treeView: vscode.TreeView<TreeNode>): vscode.Disposable {
     return treeView.onDidChangeCheckboxState(ev => {
       const cap = this.config.settings.maxServersPerAction;
       let blocked = false;
-      for (const [item, newState] of ev.items) {
+      for (const [item, newState] of this.expandToHighlight(treeView, ev.items)) {
         if (item.kind === 'server') {
           const checked = newState === vscode.TreeItemCheckboxState.Checked;
           // Refuse when ticking would push the selection past the cap.
@@ -119,14 +213,17 @@ export class ServerTreeProvider implements vscode.TreeDataProvider<TreeNode>, vs
           }
           this.selection.setServer(item.server.name, checked);
         } else if (item.kind === 'group') {
-          // Toggling a group checkbox cascades to all its members.
-          // Synthetic "All servers" group → cascade across every visible
-          // server (no `groups:` field needed, by definition). Real
-          // groups → only servers whose `groups:` includes the name.
+          // Toggling a group checkbox cascades to its members — but only
+          // the ones the operator can actually SEE. A group of ten with
+          // two passing the current filter renders as two rows; ticking
+          // it used to select all ten, so a following Connect Selected /
+          // run would reach eight machines that aren't on screen. Same
+          // rule the synthetic "All servers" branch and the Select Group
+          // command already apply.
           const checked = newState === vscode.TreeItemCheckboxState.Checked;
-          const members = item.group === ALL_SERVERS_GROUP
-            ? this.config.servers.filter(s => this.isVisible(s))
-            : this.config.servers.filter(s => s.groups.includes(item.group));
+          const members = cascadeMembers(
+            this.config.servers, item.group, s => this.isVisible(s)
+          );
           if (checked && cap > 0) {
             // Compute the post-cascade selection size and refuse the
             // whole cascade if it would push past the cap.
@@ -150,6 +247,10 @@ export class ServerTreeProvider implements vscode.TreeDataProvider<TreeNode>, vs
             const cur = new Set(this.filter.selectedEnvs);
             if (next) cur.add(item.value); else cur.delete(item.value);
             this.filter.setEnvs([...cur]);
+          } else if (item.axis === 'group') {
+            const cur = new Set(this.filter.selectedGroups);
+            if (next) cur.add(item.value); else cur.delete(item.value);
+            this.filter.setGroups([...cur]);
           } else {
             const cur = new Set(this.filter.selectedModules);
             if (next) cur.add(item.value); else cur.delete(item.value);
@@ -177,8 +278,24 @@ export class ServerTreeProvider implements vscode.TreeDataProvider<TreeNode>, vs
   getChildren(element?: TreeNode): TreeNode[] {
     if (!element) {
       const out: TreeNode[] = [];
-      // Filter rows render before any server — compact, content-sized.
-      out.push(...this.filterRoots());
+      // All filter CONDITIONS live under one collapsible row: with env,
+      // module, group, text, recent and clear each taking a line, the
+      // server list used to start seven rows down. The summary rides on
+      // the row itself, so a collapsed Filter still shows what's active.
+      const summary = this.filter.summary();
+      out.push(new FilterRootNode(
+        'all', 'Filter', summary || '(none)',
+        this.filter.isActive() ? 'filter-filled' : 'filter',
+        // Starts expanded only when something is filtering: an active
+        // filter is state the operator should be able to see and undo at
+        // a glance. Idle, it stays out of the way. (VSCode remembers a
+        // manual toggle afterwards — the node has a stable id.)
+        { expandable: true, expanded: this.filter.isActive() }
+      ));
+      // Recent connections stays at top level — it's a shortcut list of
+      // servers to reconnect to, not a filter condition, and burying it
+      // would defeat the point of having it.
+      out.push(...this.recentConnRow());
 
       // Visibility = passes the filter OR is in-use (connected / connecting /
       // error). Keeps actively-used servers from disappearing when the
@@ -193,8 +310,7 @@ export class ServerTreeProvider implements vscode.TreeDataProvider<TreeNode>, vs
       // servers are explicitly grouped, the ungrouped subset still
       // renders flat at root (no synthetic wrapper).
       if (grouped.length === 0 && ungrouped.length > 0) {
-        const node = new GroupNode(ALL_SERVERS_GROUP, ungrouped.length);
-        node.checkboxState = checkboxStateForList(ungrouped, this.selection);
+        const node = this.makeGroupNode(ALL_SERVERS_GROUP, ungrouped);
         out.push(node);
         return out;
       }
@@ -202,9 +318,7 @@ export class ServerTreeProvider implements vscode.TreeDataProvider<TreeNode>, vs
       for (const s of ungrouped) out.push(this.makeServerNode(s));
       const groups = this.groupServers(grouped);
       for (const [g, list] of groups.entries()) {
-        const node = new GroupNode(g, list.length);
-        node.checkboxState = checkboxStateForList(list, this.selection);
-        out.push(node);
+        out.push(this.makeGroupNode(g, list));
       }
       return out;
     }
@@ -217,7 +331,10 @@ export class ServerTreeProvider implements vscode.TreeDataProvider<TreeNode>, vs
         return visible.map(server => this.makeServerNode(server));
       }
       const list = this.groupServers(visible.filter(s => s.groups.length > 0)).get(element.group) ?? [];
-      return list.map(server => this.makeServerNode(server));
+      return list.map(server => this.makeServerNode(server, element.group));
+    }
+    if (element.kind === 'filter-root' && element.axis === 'all') {
+      return this.filterRoots();
     }
     if (element.kind === 'filter-root' && element.axis === 'env') {
       const selected = new Set(this.filter.selectedEnvs);
@@ -228,6 +345,11 @@ export class ServerTreeProvider implements vscode.TreeDataProvider<TreeNode>, vs
       const selected = new Set(this.filter.selectedModules);
       return ServerFilterState.availableModules(this.config.servers)
         .map(v => new FilterValueNode('module', v, selected.has(v)));
+    }
+    if (element.kind === 'filter-root' && element.axis === 'group') {
+      const selected = new Set(this.filter.selectedGroups);
+      return ServerFilterState.availableGroups(this.config.servers)
+        .map(v => new FilterValueNode('group', v, selected.has(v)));
     }
     if (element.kind === 'filter-root' && element.axis === 'recent') {
       // Sort: pinned first (newest-pinned on top), then unpinned by ts desc.
@@ -272,6 +394,17 @@ export class ServerTreeProvider implements vscode.TreeDataProvider<TreeNode>, vs
       'module', 'Module', mods.length === 0 ? '(any)' : mods.join(', '),
       'package', { expandable: true }
     ));
+    // Groups double as a filter axis: with a big fleet the operator
+    // usually wants to see one or two groups at a time, not every group
+    // that exists. Empty selection = show everything, same as the other
+    // axes, so this row costs nothing until it's used.
+    const groups = this.filter.selectedGroups;
+    if (ServerFilterState.availableGroups(this.config.servers).length > 0) {
+      rows.push(new FilterRootNode(
+        'group', 'Group', groups.length === 0 ? '(any)' : groups.join(', '),
+        'folder', { expandable: true }
+      ));
+    }
     rows.push(new FilterRootNode(
       'text', 'Text', text || '(none)',
       'search', { expandable: false, commandId: 'ssh-fleet.filterByText' }
@@ -288,14 +421,6 @@ export class ServerTreeProvider implements vscode.TreeDataProvider<TreeNode>, vs
         'history', { expandable: true }
       ));
     }
-    const known = new Set(this.config.servers.map(s => s.name));
-    const recentConns = this.connectionHistory.recent(10).filter(e => known.has(e.name));
-    if (recentConns.length > 0) {
-      rows.push(new FilterRootNode(
-        'recent-conn', 'Recent connections', `${recentConns.length}`,
-        'debug-disconnect', { expandable: true }
-      ));
-    }
     if (this.filter.isActive()) {
       rows.push(new FilterRootNode(
         'clear', 'Clear filter', '',
@@ -303,6 +428,18 @@ export class ServerTreeProvider implements vscode.TreeDataProvider<TreeNode>, vs
       ));
     }
     return rows;
+  }
+
+  /** The "Recent connections" shortcut row, or nothing when there's no
+   *  history for servers in the current config. */
+  private recentConnRow(): FilterRootNode[] {
+    const known = new Set(this.config.servers.map(s => s.name));
+    const recentConns = this.connectionHistory.recent(10).filter(e => known.has(e.name));
+    if (recentConns.length === 0) return [];
+    return [new FilterRootNode(
+      'recent-conn', 'Recent connections', `${recentConns.length}`,
+      'debug-disconnect', { expandable: true }
+    )];
   }
 
   /**
@@ -320,17 +457,35 @@ export class ServerTreeProvider implements vscode.TreeDataProvider<TreeNode>, vs
         map.set(g, list);
       }
     }
-    return new Map([...map.entries()].sort(([a], [b]) => a.localeCompare(b)));
+    // Operator-defined order (settings.groupOrder) first, rest alphabetical.
+    const ordered = sortGroupNames([...map.keys()], this.config.settings.groupOrder);
+    return new Map(ordered.map(g => [g, map.get(g)!]));
   }
 
-  private makeServerNode(server: ServerConfig): ServerNode {
+  private makeGroupNode(group: string, members: readonly ServerConfig[]): GroupNode {
+    let sel = 0;
+    let conn = 0;
+    for (const s of members) {
+      if (this.selection.isServerSelected(s.name)) sel++;
+      if (this.registry.get(s.name)?.state === 'connected') conn++;
+    }
+    const node = new GroupNode(group, members.length, sel, conn);
+    node.checkboxState = checkboxStateForList(members, this.selection);
+    return node;
+  }
+
+  private makeServerNode(server: ServerConfig, parentGroup?: string): ServerNode {
     const conn = this.registry.get(server.name);
     const state = conn?.state ?? 'idle';
     const err = conn?.errorMessage;
     const warn = warningLabelFor(server, this.config);
     const selected = this.selection.isServerSelected(server.name);
     const ts = this.connectionHistory.lastConnected(server.name);
-    return new ServerNode(server, state, err, warn, selected, this.extensionUri, ts);
+    // Our own rotation record wins; the config's `last_password_update`
+    // is the fallback for credentials rotated outside this workstation.
+    const pwTs = this.passwordHistory.lastUpdated(credentialRefFor(server))
+      ?? parseMetaPasswordDate(server.meta?.last_password_update);
+    return new ServerNode(server, state, err, warn, selected, this.extensionUri, ts, pwTs, parentGroup);
   }
 
   dispose(): void {

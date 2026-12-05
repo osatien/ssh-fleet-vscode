@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import * as YAML from 'yaml';
 import type { CommandContext } from './context.js';
+import { parseServerShorthand } from '../config/compat.js';
 
 export async function cmdAddServer(ctx: CommandContext): Promise<void> {
   const name = await vscode.window.showInputBox({
@@ -22,7 +23,7 @@ export async function cmdAddServer(ctx: CommandContext): Promise<void> {
   if (!hostInput) {
     return;
   }
-  const { user: parsedUser, host, port } = parseHostShorthand(hostInput);
+  const { user: parsedUser, host, port } = parseServerShorthand(hostInput);
 
   const user = parsedUser ?? await vscode.window.showInputBox({
     prompt: 'Username',
@@ -76,38 +77,32 @@ export async function cmdAddServer(ctx: CommandContext): Promise<void> {
     newEntry.auth = { type: 'agent' };
   }
 
-  await appendToConfig(newEntry);
+  const target = await appendToConfig(ctx, newEntry);
   await ctx.config.reload();
-  void vscode.window.showInformationMessage(`SSH Fleet: added '${name}'.`);
+  void vscode.window.showInformationMessage(
+    `SSH Fleet: added '${name}' to ${path.basename(target)}.`
+  );
 }
 
-function parseHostShorthand(input: string): { user?: string; host: string; port: number } {
-  let port = 22;
-  let user: string | undefined;
-  let rest = input.trim();
-  const at = rest.indexOf('@');
-  if (at >= 0) {
-    user = rest.slice(0, at);
-    rest = rest.slice(at + 1);
+/**
+ * Append the server entry to the ACTIVE config file — the one the loader
+ * actually reads (`<workdir>/config/<active>.yml`). When no config file
+ * exists yet, create `config/default.yml`, which `resolveActiveConfig`
+ * picks up by convention. Returns the path written to.
+ */
+async function appendToConfig(
+  ctx: CommandContext,
+  entry: Record<string, unknown>
+): Promise<string> {
+  const dir = ctx.workspace.configDir();
+  if (!dir) {
+    throw new Error('No SSH Fleet workspace set — run "SSH Fleet: Setup Workspace" first.');
   }
-  const colon = rest.lastIndexOf(':');
-  if (colon >= 0) {
-    const portStr = rest.slice(colon + 1);
-    const parsed = Number(portStr);
-    if (Number.isFinite(parsed) && parsed > 0) {
-      port = parsed;
-      rest = rest.slice(0, colon);
-    }
+  let target = await ctx.workspace.resolveActiveConfig();
+  if (!target) {
+    await ctx.workspace.ensureLayout();
+    target = path.join(dir, 'default.yml');
   }
-  return { user, host: rest, port };
-}
-
-async function appendToConfig(entry: Record<string, unknown>): Promise<void> {
-  const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-  if (!folder) {
-    throw new Error('Open a workspace folder first to add servers.');
-  }
-  const target = path.join(folder, '.vscode', 'ssh-fleet.yml');
   let text = '';
   try {
     text = await fs.readFile(target, 'utf-8');
@@ -115,15 +110,18 @@ async function appendToConfig(entry: Record<string, unknown>): Promise<void> {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
       throw err;
     }
-    await fs.mkdir(path.dirname(target), { recursive: true });
   }
   const doc = text
     ? YAML.parseDocument(text)
     : new YAML.Document({ servers: [] });
-  if (!doc.has('servers')) {
-    doc.set('servers', new YAML.YAMLSeq());
+  // Covers both a missing `servers:` key and a present-but-null one
+  // (`servers:` with no entries parses to null, not an empty seq).
+  let seq = doc.get('servers');
+  if (!YAML.isSeq(seq)) {
+    seq = new YAML.YAMLSeq();
+    doc.set('servers', seq);
   }
-  const seq = doc.get('servers') as YAML.YAMLSeq;
-  seq.add(entry);
+  (seq as YAML.YAMLSeq).add(doc.createNode(entry));
   await fs.writeFile(target, doc.toString({ lineWidth: 0 }), 'utf-8');
+  return target;
 }

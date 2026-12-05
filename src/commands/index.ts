@@ -55,6 +55,16 @@ import {
   cmdSwitchActiveConfig,
   cmdRevealWorkspace
 } from './workspace.js';
+import {
+  cmdAddToGroup,
+  cmdSaveSelectionAsGroup,
+  cmdGroupFromPastedList,
+  cmdSelectGroupMembers,
+  cmdRemoveFromGroup,
+  cmdDeleteGroup,
+  cmdGroupMoveUp,
+  cmdGroupMoveDown
+} from './groups.js';
 
 export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
   const subs: vscode.Disposable[] = [];
@@ -69,7 +79,7 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
   r('ssh-fleet.connectSelected', () => cmdConnectSelected(ctx));
   r('ssh-fleet.disconnectSelected', () => cmdDisconnectSelected(ctx));
   r('ssh-fleet.updateCredential', arg => cmdUpdateCredential(ctx, arg));
-  r('ssh-fleet.copyHost', arg => cmdCopyHost(ctx, arg));
+  r('ssh-fleet.copyHost', (arg, multi) => cmdCopyHost(ctx, arg, multi));
   r('ssh-fleet.openTerminal', arg => cmdOpenTerminal(ctx, arg));
   r('ssh-fleet.runCommand', arg => cmdRunCommand(ctx, arg));
   r('ssh-fleet.runOnGroup', () => cmdRunOnGroup(ctx));
@@ -118,6 +128,18 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
   r('ssh-fleet.enableDeselectAfterRun', () => cmdToggleDeselectAfterRun(ctx));
   r('ssh-fleet.disableDeselectAfterRun', () => cmdToggleDeselectAfterRun(ctx));
   r('ssh-fleet.selectTaskFiles', () => cmdSelectTaskFiles(ctx));
+  r('ssh-fleet.addToGroup', (arg, multi) => cmdAddToGroup(ctx, arg, multi));
+  r('ssh-fleet.saveSelectionAsGroup', () => cmdSaveSelectionAsGroup(ctx));
+  r('ssh-fleet.groupFromPastedList', () => cmdGroupFromPastedList(ctx));
+  r('ssh-fleet.selectGroupMembers', arg => cmdSelectGroupMembers(ctx, arg));
+  r('ssh-fleet.removeFromGroup', (arg, multi) => cmdRemoveFromGroup(ctx, arg, multi));
+  // Same handler: the row's own group is read from the tree item, so it
+  // removes without asking. Separate id purely so package.json can give
+  // it a different label on group-nested rows.
+  r('ssh-fleet.removeFromThisGroup', (arg, multi) => cmdRemoveFromGroup(ctx, arg, multi));
+  r('ssh-fleet.deleteGroup', arg => cmdDeleteGroup(ctx, arg));
+  r('ssh-fleet.groupMoveUp', arg => cmdGroupMoveUp(ctx, arg));
+  r('ssh-fleet.groupMoveDown', arg => cmdGroupMoveDown(ctx, arg));
   r('ssh-fleet.setupWorkspace', () => cmdSetupWorkspace(ctx));
   r('ssh-fleet.switchWorkspace', () => cmdSwitchWorkspace(ctx));
   r('ssh-fleet.switchActiveConfig', arg => cmdSwitchActiveConfig(ctx, arg));

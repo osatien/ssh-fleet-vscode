@@ -7,9 +7,10 @@ import type { AppConfig } from '../config/types.js';
 /**
  * Status bar entry showing the SSH Fleet session at a glance:
  *
- *   $(server) SSH Fleet · 3/5 selected · 2 connected
+ *   $(server) SSH Fleet ✓3/5 · ⚡2
  *
- * Click → focus the SSH Fleet Console panel.
+ * (✓ selected/total · ⚡ connected — same glyphs as the Servers view
+ * title and group rows.) Click → focus the SSH Fleet Console panel.
  */
 export class StatusBar implements vscode.Disposable {
   private readonly item: vscode.StatusBarItem;
@@ -46,7 +47,9 @@ export class StatusBar implements vscode.Disposable {
       return;
     }
     const filterTag = this.filter.isActive() ? ` · 🔍 ${this.filter.summary()}` : '';
-    this.item.text = `$(server) SSH Fleet ${selected}/${total} · ${connected}${filterTag}`;
+    // Same glyph vocabulary as the Servers view title and group rows
+    // (✓selected/total · ⚡connected) — one format to learn, everywhere.
+    this.item.text = `$(server) SSH Fleet ✓${selected}/${total} · ⚡${connected}${filterTag}`;
     this.item.tooltip = new vscode.MarkdownString(
       `**SSH Fleet**\n\n` +
       `selected: ${selected}/${total}\n\n` +
